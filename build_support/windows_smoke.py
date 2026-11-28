@@ -10,8 +10,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import PySide6
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
-from PySide6.QtGui import QImage, QKeyEvent, QPainterPath
+from PySide6.QtCore import QEvent, QPointF, QSettings, Qt, QTimer
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainterPath, QTransform
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QMessageBox
 
 from lodandsy import APP_VERSION
@@ -32,6 +32,7 @@ from lodandsy.domain.map_document import MapGrid, MapPortal, MapShape
 from lodandsy.domain.table_document import ColumnDefinition, RowRecord
 from lodandsy.ui.app_shell import AppShell
 from lodandsy.ui.game_labels import ATTRIBUTES_PAGE, MODIFIERS_PAGE
+from lodandsy.ui.map_vectors import rotation_handle
 from lodandsy.ui.modifier_editor import ModifierDialog
 from lodandsy.ui.project_chooser import ProjectChooser
 from lodandsy.ui.project_name_dialog import ProjectNameDialog
@@ -226,6 +227,41 @@ def economy_smoke(app, controller, project, root, screenshots):
     assert controller.shop.result.available == 5
     reopened = controller.window_manager.find_window(controller.loot.key)
     assert reopened is not None and reopened.dock.floatingDockContainer().isWindow()
+
+
+def editor_transform_smoke(app, controller, editor, viewer, map_id, original):
+    view = editor.view
+    wait(app, lambda: view._background is not None)
+    item = view.selected_object()
+    assert item.value == original
+    view.resetTransform()
+    center = item.mapToScene(item.boundingRect().center())
+    view.centerOn(center)
+    start = rotation_handle(view, item.sceneTransform(), item.boundingRect())
+    end = center + QTransform().rotate(31).map(start - center)
+    left, no_button = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    for kind, scene, button, held in (
+        (QEvent.Type.MouseButtonPress, start, left, left),
+        (QEvent.Type.MouseMove, end, no_button, left),
+        (QEvent.Type.MouseButtonRelease, end, left, no_button),
+    ):
+        point = view.viewportTransform().map(scene)
+        viewport = view.viewport()
+        QApplication.sendEvent(viewport, QMouseEvent(
+            kind, point, QPointF(viewport.mapToGlobal(point.toPoint())),
+            button, held, Qt.KeyboardModifier.ShiftModifier,
+        ))
+    assert viewer.view._objects[original.id].rotation() == 30
+    assert editor.controls["rotation"].value() == 30
+    view.object_actions["duplicate"].trigger()
+    copied = view.selected_object().value
+    assert copied.id != original.id and copied.asset_id == original.asset_id
+    assert copied.layer_id == original.layer_id and copied.rotation == 30
+    stack = controller.maps_service.undo_stack(map_id)
+    stack.undo()
+    assert copied.id not in view._objects
+    stack.redo()
+    assert viewer.view._objects[copied.id].value == copied
 
 
 def main():
@@ -466,6 +502,7 @@ def main():
             controller.maps._editor_place(document.id, layer.id, object_card.id, 300, 300)
             decor = controller.maps_service.get_map(document.id).objects[-1]
             assert decor.width == 128 and abs(decor.height - 128 * 800 / 1200) < 1e-6
+            editor_transform_smoke(app, controller, map_editor, map_widget, document.id, decor)
             controller.cards_service.update_card_fields(
                 object_card.id, {"title": "Объект переименован"}
             )
@@ -619,6 +656,7 @@ def main():
             economy_smoke(app, controller, project, root, args.screenshots)
             managed_projects_smoke(app, project, root, args.project_screenshots)
             result = {
+                "map_editor_canvas_transform_and_duplicate": True,
                 "map11_hidden_tokens_and_gm_notes": True,
                 "map_note_owns_distinct_child_document_and_inventory_wallet": True,
                 "player_presentation_shared_tiles_vector_fog": True,

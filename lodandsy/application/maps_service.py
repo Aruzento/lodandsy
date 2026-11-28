@@ -3,6 +3,7 @@
 import math
 from dataclasses import replace
 from types import MappingProxyType
+from uuid import uuid4
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QAction, QUndoCommand, QUndoStack
@@ -537,17 +538,34 @@ class MapsService(QObject):
         )
 
     def add_object(self, map_id, layer_id, asset_id, x, y, width=128, height=128):
-        document = self.get_map(map_id)
         item = PlacedAssetObject(layer_id, asset_id, x, y, width, height)
-        self.edit_map(map_id, objects=(*document.objects, item), command="Разместить изображение")
+        self._append_object(map_id, item, "Разместить изображение")
         return item
 
-    def edit_object(self, map_id, object_id, **changes):
+    def duplicate_object(self, map_id, source, layer_id, offset):
+        document = self.get_map(map_id)
+        layer = next((layer for layer in document.layers if layer.id == layer_id), None)
+        if layer is None or not layer.visible:
+            raise ValueError("Для вставки нужен существующий видимый слой карты")
+        dx = offset if source.x + offset <= 1e9 else -offset
+        dy = offset if source.y + offset <= 1e9 else -offset
+        item = replace(source, id=str(uuid4()), layer_id=layer.id, x=source.x + dx, y=source.y + dy)
+        self._append_object(map_id, item, "Создать копию объекта")
+        return item
+
+    def _append_object(self, map_id, item, command):
+        document = self.get_map(map_id)
+        self.edit_map(map_id, objects=(*document.objects, item), command=command)
+
+    def edit_object(self, map_id, object_id, *, expected=None, **changes):
         if changes.keys() - {"x", "y", "width", "height", "rotation", "z", "layer_id"}:
             raise ValueError("Неподдерживаемые свойства объекта")
         document = self.get_map(map_id)
-        if not any(o.id == object_id for o in document.objects):
+        current = next((o for o in document.objects if o.id == object_id), None)
+        if current is None:
             raise ValueError("Объект отсутствует")
+        if expected is not None and current != expected:
+            raise ValueError("Объект изменился. Повторите трансформацию.")
         self.edit_map(
             map_id,
             objects=tuple(

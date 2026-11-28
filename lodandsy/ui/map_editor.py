@@ -1,7 +1,9 @@
 """A map construction surface sharing the viewer's domain/session/tiles, never a second map."""
 
-from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QAction
+from dataclasses import dataclass, replace
+
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QTransform
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDoubleSpinBox,
@@ -13,6 +15,7 @@ from PySide6.QtWidgets import (
     QListView,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QScrollArea,
     QSplitter,
     QToolBar,
@@ -20,10 +23,235 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
+from lodandsy.domain.map_document import PlacedAssetObject
 from lodandsy.ui.icons import icon
+from lodandsy.ui.map_annotations import RasterObjectItem
 from lodandsy.ui.map_library import ObjectLibraryModel
+from lodandsy.ui.map_vectors import (
+    TRANSFORM_KEYS,
+    anchored_resize,
+    paint_transform_handles,
+    rotation_for_drag,
+    transform_handle,
+)
 from lodandsy.ui.map_widget import MapView, MapWidget
+
+
+@dataclass(frozen=True)
+class RasterTransform:
+    item: RasterObjectItem
+    before: PlacedAssetObject
+    mode: str
+    start: QPointF
+    rect: QRectF
+    matrix: QTransform
+    corner: QPointF | None
+
+    def candidate(self, point, modifiers):
+        before = self.before
+        delta = point - self.start
+        if delta.isNull():
+            return before
+        if self.mode == "move":
+            return replace(before, x=max(0, min(1e9, before.x + delta.x())),
+                           y=max(0, min(1e9, before.y + delta.y())))
+        if self.mode == "resize":
+            x, y, sx, sy = anchored_resize(
+                self.rect, self.matrix, self.corner, delta, modifiers, 1e9, 1e9,
+            )
+            return replace(before, x=x, y=y, width=before.width * sx, height=before.height * sy)
+        pivot = self.rect.center()
+        center = self.matrix.map(pivot)
+        angle = rotation_for_drag(before.rotation, center, self.start, point, modifiers)
+        origin = center - QTransform().rotate(angle).map(pivot)
+        return replace(
+            before, x=max(0, min(1e9, origin.x())), y=max(0, min(1e9, origin.y())),
+            rotation=angle,
+        )
+
+
+class MapEditorView(MapView):
+    object_action = Signal(str, str)
+    object_transformed = Signal(object, object)
+    object_preview_changed = Signal()
+    transform_rejected = Signal(str)
+
+    def __init__(self):
+        super().__init__("editor")
+        self._gesture = None
+        self._cursor = None
+        self.object_actions = {}
+        for command, name, shortcut, glyph in (
+            ("properties", "Размер, поворот и порядок…", "", None),
+            ("copy", "Копировать объект", "Ctrl+C", "copy"),
+            ("paste", "Вставить объект", "Ctrl+V", None),
+            ("duplicate", "Дублировать объект", "Ctrl+D", "copy"),
+            ("delete", "Удалить объект", "Delete", "delete"),
+        ):
+            action = QAction(name, self)
+            if glyph:
+                action.setIcon(icon(glyph))
+            if shortcut:
+                action.setShortcut(shortcut)
+            action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            action.triggered.connect(lambda _, name=command: self._object_command(name))
+            self.addAction(action)
+            self.object_actions[command] = action
+        self.scene().selectionChanged.connect(self._update_selection)
+        self.model_changed.connect(self._cancel_stale_transform)
+        self.tool_changed.connect(self._cancel_transform)
+        self._update_selection()
+
+    def selected_object(self):
+        return next((item for item in self.scene().selectedItems()
+                     if isinstance(item, RasterObjectItem) and item.isVisible()), None)
+
+    def select_object(self, key):
+        item = self._objects.get(key)
+        if item is not None and item is self.selected_object():
+            return
+        self.scene().clearSelection()
+        if item is not None and item.isVisible():
+            item.setSelected(True)
+
+    def _update_selection(self):
+        self._cancel_stale_transform()
+        selected = self.selected_object() is not None
+        for key, action in self.object_actions.items():
+            action.setEnabled(key == "paste" or selected)
+        self.viewport().update()
+
+    def _object_at(self, position):
+        return next((item for item in self.items(position.toPoint())
+                     if isinstance(item, RasterObjectItem)), None)
+
+    def _object_command(self, action):
+        if self._gesture is None:
+            item = self.selected_object()
+            self.object_action.emit(item.value.id if item else "", action)
+
+    def contextMenuEvent(self, event):
+        item = self._object_at(QPointF(event.pos()))
+        if item is None:
+            super().contextMenuEvent(event)
+            return
+        self._cancel_transform()
+        self.select_object(item.value.id)
+        menu = QMenu(self)
+        menu.addActions(list(self.object_actions.values()))
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+        event.accept()
+
+    def drawForeground(self, painter, rect):
+        super().drawForeground(painter, rect)
+        if self.tool == "select" and (item := self.selected_object()) is not None:
+            paint_transform_handles(painter, self, item)
+
+    def mousePressEvent(self, event):
+        if (self.tool != "select" or self._background is None
+                or event.button() != Qt.MouseButton.LeftButton):
+            super().mousePressEvent(event)
+            return
+        self.setFocus()
+        item = self.selected_object()
+        handle = transform_handle(self, item, event.position()) if item is not None else None
+        if handle is None:
+            item = self._object_at(event.position())
+            self.select_object(item.value.id if item is not None else None)
+        if item is not None:
+            mode, corner = handle or ("move", None)
+            self._cursor = self._scene_point(event)
+            self._gesture = RasterTransform(
+                item, item.value, mode, self._cursor, item.boundingRect(),
+                item.sceneTransform(), corner,
+            )
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._gesture is not None:
+            self._cursor = self._scene_point(event)
+            self._preview_transform(event.modifiers())
+            event.accept()
+            return
+        if self.tool == "select":
+            item = self.selected_object()
+            hover = item is not None and transform_handle(self, item, event.position())
+            self.viewport().setCursor(
+                Qt.CursorShape.CrossCursor if hover else Qt.CursorShape.ArrowCursor,
+            )
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._gesture is None or event.button() != Qt.MouseButton.LeftButton:
+            super().mouseReleaseEvent(event)
+            return
+        gesture = self._gesture
+        self._cursor = self._scene_point(event)
+        value = self._preview_transform(event.modifiers(), report_error=True)
+        self._cancel_transform()
+        if value is not None and value != gesture.before:
+            self.object_transformed.emit(gesture.before, value)
+        event.accept()
+
+    def keyPressEvent(self, event):
+        if self._gesture is not None:
+            if event.key() == Qt.Key.Key_Escape:
+                self._cancel_transform()
+                event.accept()
+                return
+            if (modifier := TRANSFORM_KEYS.get(event.key())) is not None:
+                self._preview_transform(event.modifiers() | modifier)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if self._gesture is not None and (modifier := TRANSFORM_KEYS.get(event.key())) is not None:
+            self._preview_transform(event.modifiers() & ~modifier)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event):
+        self._cancel_transform()
+        super().focusOutEvent(event)
+
+    def _scene_point(self, event):
+        return self.viewportTransform().inverted()[0].map(event.position())
+
+    def _cancel_stale_transform(self):
+        if self._gesture is not None:
+            item = self._gesture.item
+            if (not isValid(item) or item.scene() is None or item is not self.selected_object()
+                    or item.value != self._gesture.before):
+                self._cancel_transform()
+
+    def _preview_transform(self, modifiers, *, report_error=False):
+        self._cancel_stale_transform()
+        if self._gesture is None:
+            return None
+        try:
+            candidate = self._gesture.candidate(self._cursor, modifiers)
+        except ValueError as error:
+            if report_error:
+                self.transform_rejected.emit(str(error))
+            return None
+        self._gesture.item.set_transform_preview(candidate)
+        self.object_preview_changed.emit()
+        self.viewport().update()
+        return candidate
+
+    def _cancel_transform(self, *_):
+        if self._gesture is not None:
+            item = self._gesture.item
+            self._gesture = None
+            if isValid(item) and item.scene() is not None:
+                item.set_transform_preview(None)
+            self.object_preview_changed.emit()
+            self.viewport().update()
 
 
 class MapEditorWidget(QWidget):
@@ -37,12 +265,12 @@ class MapEditorWidget(QWidget):
     def __init__(self, undo_stack, queries, image_size, image_provider):
         super().__init__()
         self.setObjectName("mapEditorPage")
-        self.document = None
         self.project_root = None
         self.pending_camera = None
-        self.view = MapView("editor")
+        self.view = MapEditorView()
         self.view.set_tool("select")
         self.view.scene().selectionChanged.connect(self._selection_changed)
+        self.view.object_preview_changed.connect(self._selection_changed)
         self.view.world_clicked.connect(self._place)
         self.message = QLabel(
             "Выбор — выделить/перетащить · Пробел/панорама — перемещение · Escape — отмена жеста"
@@ -127,6 +355,7 @@ class MapEditorWidget(QWidget):
         self.selection_title = QLabel("Выберите объект на карте")
         form.addRow(self.selection_title)
         self.controls = {}
+        self._displayed_values = {}
         for key, label, low, high in [
             ("x", "X", 0, 1e9),
             ("y", "Y", 0, 1e9),
@@ -176,11 +405,6 @@ class MapEditorWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.splitter)
-        delete = QAction("Удалить объект", self.view)
-        delete.setShortcut("Delete")
-        delete.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        delete.triggered.connect(self._delete_selected)
-        self.view.addAction(delete)
         self._selection_changed()
 
     def active_layer(self):
@@ -188,7 +412,6 @@ class MapEditorWidget(QWidget):
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
     def set_document(self, document):
-        self.document = document
         current = self.active_layer()
         old = [
             (
@@ -252,13 +475,9 @@ class MapEditorWidget(QWidget):
         )
 
     def _selection_changed(self):
-        selected = [item for item in self.view.scene().selectedItems() if hasattr(item, "value")]
-        self._selected = selected[0].value.id if selected else None
-        item = (
-            next((o for o in self.document.objects if o.id == self._selected), None)
-            if self.document
-            else None
-        )
+        selected = self.view.selected_object()
+        item = (selected.transform_preview or selected.value) if selected is not None else None
+        self._selected = item.id if item else None
         self.properties.setVisible(item is not None)
         self.selection_title.setText("Изображение на карте" if item else "Выберите объект на карте")
         for key, box in self.controls.items():
@@ -266,25 +485,25 @@ class MapEditorWidget(QWidget):
             box.setEnabled(item is not None)
             if item:
                 box.setValue(getattr(item, key))
+                self._displayed_values[key] = box.value()
             del blocker
 
     def _apply_properties(self):
         if self._selected:
-            self.object_edit_requested.emit(
-                self._selected,
-                {
-                    key: int(box.value()) if key == "z" else box.value()
-                    for key, box in self.controls.items()
-                },
-            )
+            changes = {
+                key: int(box.value()) if key == "z" else box.value()
+                for key, box in self.controls.items()
+                if self._displayed_values[key] != box.value()
+            }
+            if changes:
+                self.object_edit_requested.emit(self._selected, changes)
 
     def _delete_selected(self):
         if self._selected:
             self.object_delete_requested.emit(self._selected)
 
     def select_object(self, key):
-        for identity, item in self.view._objects.items():
-            item.setSelected(identity == key)
+        self.view.select_object(key)
 
     def _place(self, x, y):
         card = self.assets.currentIndex().data(Qt.ItemDataRole.UserRole)

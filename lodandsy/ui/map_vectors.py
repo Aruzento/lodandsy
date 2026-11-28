@@ -116,6 +116,7 @@ def paint_edit_handles(painter, points, *, frame=None):
     mapping = painter.worldTransform()
     painter.save()
     painter.resetTransform()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setPen(QPen(QColor("#ffffff"), 1))
     if frame is not None:
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -128,6 +129,48 @@ def paint_edit_handles(painter, points, *, frame=None):
 
 def resize_corners(rect):
     return rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()
+
+
+def transform_handle(view, item, point):
+    matrix, rect = item.sceneTransform(), item.boundingRect()
+
+    def distance_squared(position):
+        delta = view.viewportTransform().map(position) - point
+        return delta.x() ** 2 + delta.y() ** 2
+
+    if distance_squared(rotation_handle(view, matrix, rect)) <= 100:
+        return "rotate", None
+    corner = min(resize_corners(rect), key=lambda p: distance_squared(matrix.map(p)))
+    return ("resize", corner) if distance_squared(matrix.map(corner)) <= 100 else None
+
+
+def paint_transform_handles(painter, view, item):
+    matrix, rect = item.sceneTransform(), item.boundingRect()
+    corners = tuple(matrix.map(point) for point in resize_corners(rect))
+    paint_edit_handles(painter, (*corners, rotation_handle(view, matrix, rect)), frame=corners)
+
+
+def anchored_resize(rect, matrix, corner, delta, modifiers, max_x, max_y):
+    local = matrix.inverted()[0].map(matrix.map(corner) + delta)
+    anchor, sx, sy = resize_factors(rect, corner, local, modifiers, minimum=None)
+    if not all(math.isfinite(factor) and factor > 0 for factor in (sx, sy)):
+        raise ValueError("Размер должен быть положительным")
+    origin = matrix.map(QPointF())
+    change = matrix.map(QPointF(anchor.x() * (1 - sx), anchor.y() * (1 - sy))) - origin
+    # Interpolate both factors to keep the anchor and ratio at the boundary.
+    fraction = 1.0
+    for start, offset, maximum in (
+        (origin.x(), change.x(), max_x), (origin.y(), change.y(), max_y),
+    ):
+        if offset < 0 and start + offset < 0:
+            fraction = min(fraction, -start / offset)
+        elif offset > 0 and start + offset > maximum:
+            fraction = min(fraction, (maximum - start) / offset)
+    x = max(0, min(max_x, origin.x() + change.x() * fraction))
+    y = max(0, min(max_y, origin.y() + change.y() * fraction))
+    if fraction < 1:
+        sx, sy = 1 + (sx - 1) * fraction, 1 + (sy - 1) * fraction
+    return x, y, sx, sy
 
 
 @dataclass(frozen=True)
@@ -150,33 +193,15 @@ class TokenTransform:
     def resized(self, corner, delta, modifiers):
         if delta.isNull():
             return self.token
-        inverse = self.matrix.inverted()[0]
-        local = inverse.map(self.matrix.map(corner) + delta)
-        anchor, sx, sy = resize_factors(self.rect, corner, local, modifiers, minimum=None)
-        if not all(math.isfinite(factor) and factor > 0 for factor in (sx, sy)):
-            raise ValueError("Размер должен быть положительным")
-        center = QPointF(self.token.x, self.token.y)
-        candidate = self.matrix.map(QPointF(anchor.x() * (1 - sx), anchor.y() * (1 - sy)))
-        change = candidate - center
-        max_x = max(self.item.view.map_width, center.x())
-        max_y = max(self.item.view.map_height, center.y())
-        # Interpolate both factors together at the canvas boundary. This keeps
-        # the chosen anchor and preserves the ratio in uniform mode.
-        fraction = 1.0
-        for origin, offset, maximum in (
-            (center.x(), change.x(), max_x), (center.y(), change.y(), max_y),
-        ):
-            if offset < 0 and origin + offset < 0:
-                fraction = min(fraction, -origin / offset)
-            elif offset > 0 and origin + offset > maximum:
-                fraction = min(fraction, (maximum - origin) / offset)
-        width = self.size[0] * (1 + (sx - 1) * fraction if fraction < 1 else sx)
-        height = self.size[1] * (1 + (sy - 1) * fraction if fraction < 1 else sy)
+        x, y, sx, sy = anchored_resize(
+            self.rect, self.matrix, corner, delta, modifiers,
+            max(self.item.view.map_width, self.token.x),
+            max(self.item.view.map_height, self.token.y),
+        )
+        width, height = self.size[0] * sx, self.size[1] * sy
         if not all(0 < extent / 2 and extent <= MAX_TOKEN_EXTENT
                    for extent in (width * self.cell_size, height * self.cell_size)):
             raise ValueError("Размер токена вне технических пределов карты")
-        x = max(0, min(max_x, center.x() + change.x() * fraction))
-        y = max(0, min(max_y, center.y() + change.y() * fraction))
         if (width, height, x, y) == (*self.size, self.token.x, self.token.y):
             return self.token
         return replace(self.token, x=x, y=y, cells_w=width, cells_h=height)
@@ -541,23 +566,15 @@ class VectorTools(QWidget):
         return self.handle_distance_squared(a, b) <= radius**2
 
     def _object_handle(self, item, point):
-        matrix, rect = item.sceneTransform(), item.boundingRect()
-        if self.near(point, rotation_handle(self.view, matrix, rect)):
-            return "rotate_token", None
-        corner = min(
-            resize_corners(rect), key=lambda p: self.handle_distance_squared(matrix.map(p), point),
-        )
-        return ("resize_token", corner) if self.near(point, matrix.map(corner)) else None
+        handle = transform_handle(self.view, item, self.view.viewportTransform().map(point))
+        return (handle[0] + "_token", handle[1]) if handle is not None else None
 
     def paint_handles(self, painter):
         value = self.preview or self.value()
         if isinstance(value, MapShape) and self.selected == value.id:
             paint_edit_handles(painter, self.handles(value))
         if (item := self.selected_transform_item()) is not None:
-            matrix, rect = item.sceneTransform(), item.boundingRect()
-            corners = tuple(matrix.map(p) for p in resize_corners(rect))
-            rotation = rotation_handle(self.view, matrix, rect)
-            paint_edit_handles(painter, (*corners, rotation), frame=corners)
+            paint_transform_handles(painter, self.view, item)
         if self.points:
             path = QPainterPath(QPointF(*self.points[0]))
             for p in self.points[1:]:

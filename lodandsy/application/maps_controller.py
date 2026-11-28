@@ -1,25 +1,30 @@
 """Map viewer/editor lifecycle and native resources; dependencies are explicit public contracts."""
 
-from dataclasses import replace
+import json
+from dataclasses import asdict, replace
 from functools import cache
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 
 from PySide6.QtCore import QEventLoop, QObject, QRectF, QSettings, QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QProgressDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QProgressDialog
 
 from lodandsy.application.background_tasks import BackgroundTasks
+from lodandsy.application.clipboard import clipboard_writer
 from lodandsy.application.fog_geometry import state_path
 from lodandsy.application.map_pyramid import MAX_SOURCE_BYTES, ensure_pyramid
 from lodandsy.application.map_tiles import MapTiles
-from lodandsy.domain.map_document import MapPortal, resolve_token
+from lodandsy.domain.map_document import MapPortal, PlacedAssetObject, resolve_token
+from lodandsy.domain.module_values import validate_id
 from lodandsy.ui.entity_picker import EntityPicker
 from lodandsy.ui.map_editor import MapEditorWidget
 from lodandsy.ui.map_portrait import MapPortrait
 from lodandsy.ui.map_presentation import MapPresentation
 from lodandsy.ui.map_settings_dialogs import MapGridDialog, MapPortalDialog
 from lodandsy.ui.map_widget import MapWidget
+
+MAP_OBJECT_MIME = "application/x-lodandsy-map-object+json"
 
 
 class MapsController(QObject):
@@ -288,11 +293,12 @@ class MapsController(QObject):
                 widget.asset_place_requested.connect(
                     lambda layer, asset, x, y: self._editor_place(map_id, layer, asset, x, y)
                 )
-                widget.view.object_moved.connect(
-                    lambda key, x, y: self.service.edit_object(map_id, key, x=x, y=y)
+                widget.view.object_transformed.connect(
+                    lambda before, after: self._editor_transform(map_id, before, after)
                 )
+                widget.view.transform_rejected.connect(self.window.show_notice)
                 widget.view.object_action.connect(
-                    lambda key, action: self._editor_object_action(map_id, key, action)
+                    lambda key, action: self._editor_object_action(map_id, key, action, widget)
                 )
             else:
 
@@ -701,6 +707,8 @@ class MapsController(QObject):
             view.viewport().update()
 
     def _transient(self, map_id, kind, key, x, y, source):
+        if kind != "token":
+            return
         views = [
             w.widget().view
             for prefix in ("map:", "map-editor:")
@@ -711,13 +719,9 @@ class MapsController(QObject):
         for view in views:
             if view is source:
                 continue
-            item = (
-                next((i for i in view._tokens if i.token.id == key), None)
-                if kind == "token"
-                else view._objects.get(key)
-            )
+            item = next((i for i in view._tokens if i.token.id == key), None)
             if item:
-                if view.role == "player" and kind == "token":
+                if view.role == "player":
                     if view.measurement is None or not item.isVisible():
                         continue
                     _, origin, target = view.measurement
@@ -1021,13 +1025,81 @@ class MapsController(QObject):
             width=size.width() * scale,
             height=size.height() * scale,
         )
-        self.open_map_editor(map_id).widget().select_object(item.id)
+        widget = self.open_map_editor(map_id).widget()
+        widget.view.set_tool("select")
+        widget.select_object(item.id)
 
-    def _editor_object_action(self, map_id, key, action):
-        if action == "delete":
-            self.service.delete_object(map_id, key)
-        else:
-            self.open_map_editor(map_id).widget().select_object(key)
+    def _editor_transform(self, map_id, before, after):
+        fields = ("x", "y", "width", "height", "rotation")
+        try:
+            self.service.edit_object(
+                map_id, before.id, expected=before,
+                **{field: getattr(after, field) for field in fields},
+            )
+        except ValueError as error:
+            self.window.show_notice(str(error))
+
+    def _editor_object_action(self, map_id, key, action, widget):
+        try:
+            store = self.resources.store
+            if store is None:
+                return
+            if action == "paste":
+                copied = self._read_map_object(store.project_id)
+                if copied is None:
+                    return
+                source_map, item = copied
+            else:
+                item = next((o for o in self.service.get_map(map_id).objects if o.id == key), None)
+                if item is None:
+                    return
+                source_map = map_id
+            if action == "copy":
+                data = json.dumps({
+                    "version": 1, "project_id": store.project_id,
+                    "map_id": map_id, "object": asdict(item),
+                }).encode("utf-8")
+                clipboard_writer().copy("Изображение на карте", typed=(MAP_OBJECT_MIME, data))
+            elif action in {"paste", "duplicate"}:
+                if self.resources.asset(item.asset_id) is None:
+                    raise ValueError("Изображение объекта отсутствует в проекте")
+                layer = item.layer_id if source_map == map_id else widget.active_layer()
+                offset = min(1e7, 16 / widget.view.transform().m11())
+                copied = self.service.duplicate_object(map_id, item, layer, offset)
+                widget.view.set_tool("select")
+                widget.select_object(copied.id)
+                if (selected := widget.view.selected_object()) is not None:
+                    widget.view.ensureVisible(selected)
+            elif action == "delete":
+                self.service.delete_object(map_id, key)
+            else:
+                widget.select_object(key)
+        except ValueError as error:
+            self.window.show_notice(str(error))
+
+    @staticmethod
+    def _read_map_object(project_id):
+        mime = QApplication.clipboard().mimeData()
+        if mime is None or not mime.hasFormat(MAP_OBJECT_MIME):
+            return None
+        raw = mime.data(MAP_OBJECT_MIME)
+        try:
+            if raw.size() > 4096:
+                raise ValueError
+            data = json.loads(bytes(raw))
+            if (
+                type(data) is not dict
+                or data.keys() != {"version", "project_id", "map_id", "object"}
+                or type(data["version"]) is not int or data["version"] != 1
+            ):
+                raise ValueError
+            validate_id(data["map_id"])
+            item = PlacedAssetObject(**data["object"])
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError("Некорректный объект карты в буфере обмена") from None
+        if data["project_id"] != project_id:
+            raise ValueError("Объект в буфере обмена принадлежит другому проекту")
+        return data["map_id"], item
 
     def _grid_settings(self, map_id):
         generation = self.service.core.generation

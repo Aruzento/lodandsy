@@ -339,12 +339,13 @@ class TokenItem(QGraphicsItem):
 class RasterObjectItem(QGraphicsItem):
     def __init__(self, value, layer, view, path, root, provider):
         super().__init__()
-        self.view = view
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, view.role != "player")
+        self.transform_preview = None
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, view.role == "editor")
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.set_value(value, layer, path, root, provider)
 
     def set_value(self, value, layer, path, root, provider):
-        self.prepareGeometryChange()
+        preview = self.transform_preview if value == getattr(self, "value", None) else None
         self.value, self.layer, self.path, self.root, self.provider = (
             value,
             layer,
@@ -352,25 +353,21 @@ class RasterObjectItem(QGraphicsItem):
             root,
             provider,
         )
-        self.setPos(value.x, value.y)
-        self.setRotation(value.rotation)
         self.setZValue(layer.position * 10 + value.z / 10000)
         self.setVisible(layer.visible)
-        self.setFlag(
-            QGraphicsItem.GraphicsItemFlag.ItemIsMovable,
-            self.view.role == "editor"
-            and self.view.tool != "pan"
-            and self.view._background is not None,
-        )
-        self.setAcceptedMouseButtons(
-            Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton
-            if self.view.role == "editor"
-            else Qt.MouseButton.NoButton
-        )
+        self.set_transform_preview(preview if layer.visible else None)
+
+    def set_transform_preview(self, preview):
+        self.prepareGeometryChange()
+        self.transform_preview = preview
+        value = preview or self.value
+        self.setPos(value.x, value.y)
+        self.setRotation(value.rotation)
         self.update()
 
     def boundingRect(self):
-        return QRectF(0, 0, self.value.width, self.value.height)
+        value = self.transform_preview or self.value
+        return QRectF(0, 0, value.width, value.height)
 
     def paint(self, painter, option, widget=None):
         image = self.provider(self.root, self.path) if self.path else None
@@ -387,43 +384,3 @@ class RasterObjectItem(QGraphicsItem):
                 if image is None and self.path
                 else "Ресурс отсутствует или повреждён"
             )
-        if self.isSelected():
-            pen = QPen(QColor("#e5e5e3"), 1)
-            pen.setCosmetic(True)
-            painter.setPen(pen)
-            painter.drawRect(rect)
-
-    def mousePressEvent(self, event):
-        self._origin = self.pos()
-        self._dragging = True
-        self._cancelled = False
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        if not getattr(self, "_cancelled", False):
-            super().mouseMoveEvent(event)
-            self.view.transient_changed.emit("object", self.value.id, self.x(), self.y())
-
-    def mouseReleaseEvent(self, event):
-        super().mouseReleaseEvent(event)
-        self._dragging = False
-        if getattr(self, "_cancelled", False):
-            self.setPos(self._origin)
-            return
-        if self.pos() != getattr(self, "_origin", self.pos()):
-            key, x, y = self.value.id, max(0, self.x()), max(0, self.y())
-            QTimer.singleShot(0, self.view, lambda: self.view.object_moved.emit(key, x, y))
-
-    def contextMenuEvent(self, event):
-        if self.view.role != "editor":
-            event.ignore()
-            return
-        menu = QMenu()
-        menu.addAction("Размер, поворот и порядок…")
-        delete = menu.addAction("Удалить объект")
-        chosen = menu.exec(event.screenPos())
-        if chosen:
-            self.view.object_action.emit(
-                self.value.id, "delete" if chosen == delete else "properties"
-            )
-        event.accept()

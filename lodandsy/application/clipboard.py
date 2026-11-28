@@ -57,31 +57,35 @@ class ClipboardWriter(QObject):
         self._text = ""
         self._remaining = 0
 
-    def copy(self, text, *, html=None, inventory=None):
+    def copy(self, text, *, html=None, inventory=None, typed=None):
         self._timer.stop()
         self._text = text
         # Windows clipboard managers can hold the OLE clipboard past the text retry window.
-        self._remaining = 25 if inventory is not None else 5
+        self._typed = (
+            (INVENTORY_MIME, encode_inventory_transfer(inventory))
+            if inventory is not None else typed
+        )
+        self._remaining = 25 if self._typed is not None else 5
         self._html = html
-        self._inventory = None if inventory is None else encode_inventory_transfer(inventory)
         self._attempt()
 
     def _attempt(self):
-        if self._html is None and self._inventory is None:
+        if self._html is None and self._typed is None:
             self.clipboard.setText(self._text)
         else:
             data = QMimeData()
             data.setText(self._text)
             if self._html is not None:
                 data.setHtml(self._html)
-            if self._inventory is not None:
-                data.setData(INVENTORY_MIME, self._inventory)
+            if self._typed is not None:
+                data.setData(*self._typed)
             self.clipboard.setMimeData(data)
-        if self._inventory is None:
+        if self._typed is None:
             copied = self.clipboard.text() == self._text
         else:
             current = self.clipboard.mimeData()
-            copied = (current is not None and bytes(current.data(INVENTORY_MIME)) == self._inventory
+            mime, expected = self._typed
+            copied = (current is not None and bytes(current.data(mime)) == expected
                       and current.text() == self._text)
         if copied:
             self.message.emit("Скопировано")

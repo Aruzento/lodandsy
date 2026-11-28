@@ -1,9 +1,11 @@
 from uuid import uuid4
 
 import pytest
+from PySide6.QtCore import QEvent, QPointF
 
 from lodandsy.application.sqlite_project_store import SQLiteProjectStore
 from tests.project_fixture import map_services
+from tests.test_map_token_resize import world_mouse
 from tests.test_map_tokens_grid import open_map
 
 pytest_plugins = ["tests.project_fixture"]
@@ -56,13 +58,17 @@ def test_object_views_modes_shared_asset_and_backup(project, qtbot, tmp_path):
     editor = app.maps.open_map_editor(document.id).widget()
     assert (
         editor.view._objects[one.id].flags()
-        & editor.view._objects[one.id].GraphicsItemFlag.ItemIsMovable
+        & editor.view._objects[one.id].GraphicsItemFlag.ItemIsSelectable
     )
     assert (
         not editor.view._tokens[0].flags() & editor.view._tokens[0].GraphicsItemFlag.ItemIsMovable
     )
-    editor.view.object_moved.emit(one.id, 80, 90)
-    assert session.get_map(document.id).objects[0].x == 80
+    editor.view.resetTransform()
+    editor.view.centerOn(QPointF(65, 70))
+    world_mouse(editor.view, QEvent.Type.MouseButtonPress, QPointF(65, 70))
+    world_mouse(editor.view, QEvent.Type.MouseMove, QPointF(115, 120))
+    world_mouse(editor.view, QEvent.Type.MouseButtonRelease, QPointF(115, 120))
+    assert session.get_map(document.id).objects[0].x == pytest.approx(80)
     session.edit_layer(document.id, second.id, visible=False)
     assert not widget.view._objects[two.id].isVisible()
     assert session.get_map(document.id).tokens == (token,)

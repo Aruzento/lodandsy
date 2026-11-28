@@ -78,8 +78,6 @@ class MapView(QGraphicsView):
     fullscreen_requested = Signal()
     exit_fullscreen_requested = Signal()
     world_clicked = Signal(float, float)
-    object_moved = Signal(str, float, float)
-    object_action = Signal(str, str)
     card_dropped = Signal(str, float, float)
     token_moved = Signal(str, float, float)
     measurement_changed = Signal(object)
@@ -538,11 +536,6 @@ class MapView(QGraphicsView):
             if name == "pan"
             else QGraphicsView.DragMode.RubberBandDrag
         )
-        for item in self._objects.values():
-            item.setFlag(
-                QGraphicsItem.GraphicsItemFlag.ItemIsMovable,
-                name == "select" and self._background is not None,
-            )
         self.viewport().setCursor(
             Qt.CursorShape.OpenHandCursor
             if name == "pan"
@@ -588,11 +581,6 @@ class MapView(QGraphicsView):
             event.accept()
             return
         if self.role == "editor" and event.key() == Qt.Key.Key_Escape:
-            for item in self._objects.values():
-                if getattr(item, "_dragging", False):
-                    item.setPos(item._origin)
-                    item._cancelled = True
-                    self.transient_changed.emit("object", item.value.id, item.x(), item.y())
             self.scene().clearSelection()
             self.set_tool("select")
             event.accept()
