@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from lodandsy.domain.card_schema import ABILITIES, SKILLS, field_definition, permitted_fields
-from lodandsy.ui.ability_block import AbilityBlock
+from lodandsy.ui.ability_block import AbilityBlock, SheetDisclosure
 from lodandsy.ui.card_fields import CardFieldsForm, field_text
 from lodandsy.ui.character_header import CharacterHeader
 from lodandsy.ui.conflict_bar import ConflictBar
@@ -113,26 +113,11 @@ class GameSheet(QWidget):
         return form
 
     def _section(self, title, *, opened=False):
-        button = QToolButton()
-        button.setObjectName("sheetDisclosure")
-        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        button.setText(title)
-        button.setCheckable(True)
-        button.setChecked(opened)
-        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         body = QWidget()
         layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        button.setArrowType(Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow)
-        button.toggled.connect(body.setVisible)
-        button.toggled.connect(
-            lambda checked: button.setArrowType(
-                Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
-            )
-        )
-        body.setVisible(opened)
-        self.flow.addWidget(button)
+        self.flow.addWidget(SheetDisclosure(title, body, opened=opened))
         self.flow.addWidget(body)
         return layout
 
@@ -487,14 +472,11 @@ class GameSheet(QWidget):
         if columns != self._columns:
             self._columns = columns
             for index, tile in enumerate(self.tiles.values()):
-                self.ability_grid.addWidget(tile, index // columns, index % columns)
+                self.ability_grid.addWidget(
+                    tile, index // columns, index % columns, Qt.AlignmentFlag.AlignTop
+                )
             for col in range(6):
                 self.ability_grid.setColumnStretch(col, 1 if col < columns else 0)
-        tile_height = max(
-            (tile.minimumSizeHint().height() for tile in self.tiles.values()), default=0
-        )
-        for tile in self.tiles.values():
-            tile.setFixedHeight(tile_height)
         self.header.reflow(width)
         resource_cols = 6 if width >= 810 else 3 if width >= 460 else 2
         visible = [

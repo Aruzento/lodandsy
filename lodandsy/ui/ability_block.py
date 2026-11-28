@@ -2,11 +2,37 @@
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from lodandsy.domain.card_schema import SKILLS
 from lodandsy.ui.game_labels import ABILITY_NAMES, SKILL_NAMES, source_text, value_text
 from lodandsy.ui.semantic_edits import SemanticLineEdit
+
+
+class SheetDisclosure(QToolButton):
+    def __init__(self, title, body, *, opened=False):
+        super().__init__()
+        self.body = body
+        self.setObjectName("sheetDisclosure")
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setText(title)
+        self.setCheckable(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setChecked(opened)
+        self.toggled.connect(self._display)
+        self._display(opened)
+
+    def _display(self, opened):
+        self.setArrowType(Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow)
+        self.body.setVisible(opened)
 
 
 class ProficiencyRow(QFrame):
@@ -25,6 +51,7 @@ class ProficiencyRow(QFrame):
         row.addWidget(self.toggle)
         self.caption = QLabel(title)
         self.caption.setMinimumWidth(0)
+        self.caption.setWordWrap(True)
         row.addWidget(self.caption, 1)
         self.result = QLabel("—")
         self.result.setMinimumWidth(30)
@@ -60,16 +87,17 @@ class AbilityBlock(QFrame):
         super().__init__()
         self.key = key
         self.setObjectName("abilityTile")
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(2)
         heading = QHBoxLayout()
-        self.caption = QLabel(ABILITY_NAMES[key])
-        font = QFont(self.font())
-        font.setWeight(QFont.Weight.DemiBold)
-        self.caption.setFont(font)
-        heading.addWidget(self.caption, 1)
+        details = QWidget()
+        detail_layout = QVBoxLayout(details)
+        detail_layout.setContentsMargins(0, 0, 0, 0)
+        detail_layout.setSpacing(2)
+        self.disclosure = SheetDisclosure(ABILITY_NAMES[key], details)
+        heading.addWidget(self.disclosure, 1)
         self.result = QLabel("—")
         font = QFont(self.font())
         font.setPointSize(19)
@@ -91,7 +119,7 @@ class AbilityBlock(QFrame):
         self.base = QLabel()
         self.base.setObjectName("mutedCaption")
         self.base.setWordWrap(True)
-        layout.addWidget(self.base)
+        detail_layout.addWidget(self.base)
         self.rows = {}
         for target, field, title, saving in (
             (key + "_save", key + "_save_proficient", "Спасбросок", True),
@@ -104,8 +132,8 @@ class AbilityBlock(QFrame):
             row = ProficiencyRow(field, title, saving=saving)
             row.changed.connect(self.values_changed)
             self.rows[target] = row
-            layout.addWidget(row)
-        layout.addStretch(1)
+            detail_layout.addWidget(row)
+        layout.addWidget(details)
 
     def render(self, card, actor, effective, drafts, active):
         score, modifier = effective.get(self.key), effective.get(self.key + "_mod")

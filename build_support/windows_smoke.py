@@ -572,6 +572,24 @@ def main():
             app.processEvents()
             assert second.dock.floatingDockContainer().isWindow()
             assert project.save_current()
+            note = controller.actions.create_map_note(
+                document.id, "note", "Заметка для ведущего", 180, 190,
+            )
+            inventory = controller.actions.create_map_note(
+                document.id, "inventory", "Припасы карты", 230, 190,
+            )
+            assert controller.core.entities.get(note.target_id).parent_id == document.id
+            assert controller.actions.inventory_owner(inventory.target_id) == document.id
+            map_wallet = (CoinAmount(controller.economy.currency.base_id, 2),)
+            controller.actions.set_wallet(inventory.target_id, map_wallet, expected=())
+            controller.maps_service.edit_token(document.id, item_token.id, hidden=True, dead=True)
+            presentation = controller.maps.open_presentation(document.id)
+            wait(app, lambda: presentation.view._display_ready)
+            assert not presentation.view.vector_notes
+            assert item_token.id not in {item.token.id for item in presentation.view._tokens}
+            controller.maps.close_presentation(document.id)
+            assert project.save_current()
+            assert list(project.store.root.parent.glob("LODANDSY-before-Map11-*.lodbackup"))
             expected = project.store.load()
             print("Smoke: snapshot saved", flush=True)
             project._save_ui_state()
@@ -585,6 +603,7 @@ def main():
             restored.close()
             print("Smoke: open restored project", flush=True)
             project.open_project(root / "Восстановлено")
+            assert controller.tables_service.get_table(inventory.target_id).wallet == map_wallet
             restored_map = controller.maps.open_map(document.id).widget()
             wait(app, lambda: restored_map.view._background is not None, timeout=120)
             print("Smoke: reopen source project", flush=True)
@@ -600,6 +619,8 @@ def main():
             economy_smoke(app, controller, project, root, args.screenshots)
             managed_projects_smoke(app, project, root, args.project_screenshots)
             result = {
+                "map11_hidden_tokens_and_gm_notes": True,
+                "map_note_owns_distinct_child_document_and_inventory_wallet": True,
                 "player_presentation_shared_tiles_vector_fog": True,
                 "passed": True,
                 "frozen": bool(getattr(sys, "frozen", False)),

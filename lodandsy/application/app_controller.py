@@ -1,6 +1,7 @@
 """Composition root: explicit feature wiring, shared navigation and project lifecycle."""
 
 from html import escape
+from types import SimpleNamespace
 
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QInputDialog, QMessageBox
@@ -24,9 +25,11 @@ from lodandsy.application.tables_controller import TablesController
 from lodandsy.application.tables_service import TablesService
 from lodandsy.domain.actor_state import ActorRef
 from lodandsy.domain.card_collection import CardCollection
+from lodandsy.domain.card_schema import ACTOR_TYPES, CARD_TYPES
 from lodandsy.domain.treasure import CatalogItem
 from lodandsy.ui.card_search_dialog import CardSearchDialog
 from lodandsy.ui.currency_editor import CurrencyEditor
+from lodandsy.ui.entity_picker import EntityPicker
 from lodandsy.ui.icons import icon
 from lodandsy.ui.rules_editor import RulesEditor
 from lodandsy.ui.settings_dialog import SettingsDialog
@@ -95,6 +98,7 @@ class AppController:
             self.copy_card_link,
             self.ensure_project,
         )
+        self.card_views.reference_queries = self.references
         self.maps = MapsController(
             window,
             self.window_manager,
@@ -121,16 +125,26 @@ class AppController:
         self.card_views.delete_actor = self.actions.delete_actor
 
         def show_map_panel(widget):
-            self.inspector_binding.finish_edits()
-            window.inspector_panel.show_feature_page(widget)
+            if window.inspector_panel.pages.currentWidget() is not widget:
+                self.inspector_binding.finish_edits()
+                window.inspector_panel.show_feature_page(widget)
 
-        self.maps.show_vector_inspector = show_map_panel
+        self.maps.show_inspector_page = show_map_panel
+        self.maps.show_inspector_control = window.inspector_panel.show_context_control
+        self.maps.request_note_document = self._request_map_note_document
+        self.maps.choose_note_target = self._choose_map_note_target
+        self.maps.open_note_target = self._open_map_note_target
+        self.maps.note_target_info = self._map_note_target_info
+        self.maps.token_card_types = tuple((kind, info.title) for kind, info in CARD_TYPES.items())
+        self.maps.choose_token_actor = self._choose_token_actor
         self.maps.show_actor = lambda card, actor, scale=None: self.inspector_binding.show_actor(
             ActorRef(card, actor), feet_per_cell=scale
         )
         self.maps.update_actor_scale = lambda card, actor, scale: (
             self.inspector_binding.update_actor_scale(ActorRef(card, actor), scale)
         )
+        self.window_manager.active_window_changed.connect(self._refresh_map_inspector)
+        self.maps.inspector_context_changed.connect(self._map_inspector_changed)
         self.settings_window = None
         self.maps.open_participant = self.card_views.open_game_sheet
         self.maps.open_participant_inventory = self._open_participant_inventory
@@ -153,6 +167,7 @@ class AppController:
         tree.entity_open_requested.connect(self.open_entity)
         tree.create_requested.connect(self._on_create_requested)
         tree.typed_create_requested.connect(self._on_create_requested)
+        tree.folder_create_requested.connect(self.create_folder)
         tree.player_create_requested.connect(
             lambda title, parent, kind: self._on_create_requested(title, parent, kind, player=True)
         )
@@ -276,6 +291,84 @@ class AppController:
             if player:
                 self.cards_service.set_player(card.id, True, create=True)
         return self.cards_service.get_card(card.id)
+
+    def create_folder(self, parent_id=None):
+        entities = self.core.entities
+        occupied = {entities.get(key).title.casefold() for key in entities.child_ids(parent_id)}
+        base = title = "Новая папка"
+        suffix = 2
+        while title.casefold() in occupied:
+            title = f"{base} {suffix}"
+            suffix += 1
+        folder = self.create_card(title, parent_id, card_type="folder")
+        self.core.select(folder.id)
+        self.window.tree_panel.edit_folder(folder.id)
+        return folder
+
+    def _request_map_note_document(self):
+        choices = {"Записка": "note", "Инвентарь": "inventory"}
+        choice, accepted = QInputDialog.getItem(
+            self.window, "Заметка на карте", "Содержимое", list(choices), 0, False,
+        )
+        if not accepted:
+            return None
+        title, accepted = QInputDialog.getText(self.window, choice, "Название")
+        return (choices[choice], title.strip()) if accepted and title.strip() else None
+
+    def _choose_map_note_target(self, previous):
+        generation = self.core.generation
+        choices = ("Записка", "Инвентарь")
+        choice, accepted = QInputDialog.getItem(
+            self.window, "Заметка на карте", "Содержимое", choices,
+            int(previous.target_kind == "inventory"), False,
+        )
+        if not accepted or generation != self.core.generation:
+            return None
+        inventory = choice == choices[1]
+        kind = "inventory" if inventory else "note"
+        picker = EntityPicker(
+            self.references,
+            SimpleNamespace(ref_kind="table" if inventory else "card",
+                            ref_card_type=None if inventory else "note"),
+            self.window,
+            current=previous.target_id if previous.target_kind == kind else None,
+            predicate=self.actions.inventory_owner if inventory else None,
+            click=True,
+        )
+        picker.setWindowTitle("Выбрать инвентарь" if inventory else "Выбрать заметку")
+        result = picker.exec()
+        key = picker.chosen_id
+        picker.deleteLater()
+        if not result or generation != self.core.generation:
+            return None
+        return (kind, key) if self._map_note_target_info(kind, key) is not None else None
+
+    def _choose_token_actor(self, card):
+        if card.card_type not in ACTOR_TYPES or not card.actors or card.default_actor_id:
+            return None, True
+        actors = [(actor.id, f"{actor.name} · {actor.id[:8]}") for actor in card.actors]
+        if not card.value("player"):
+            actors.insert(0, (None, "Новый участник"))
+        labels = [label for _, label in actors]
+        label, accepted = QInputDialog.getItem(
+            self.window, "Участник", "Кого разместить", labels, 0, False,
+        )
+        return (actors[labels.index(label)][0], True) if accepted else (None, False)
+
+    def _map_note_target_info(self, kind, key):
+        if kind == "inventory":
+            target = self.references.resolve(key, kind="table")
+            return target if target and self.actions.inventory_owner(key) is not None else None
+        return self.references.resolve(key, kind="card", card_type="note")
+
+    def _open_map_note_target(self, kind, key):
+        if self._map_note_target_info(kind, key) is None:
+            self.window.show_notice("Документ заметки удалён или недоступен. Измените привязку.")
+            return None
+        if kind == "inventory":
+            return self.tables.open_table(key, floating=True)
+        self.open_card_editor(key)
+        return self.window_manager.focus_window(self.card_editor_window_key(key), floating=True)
 
     def open_settings(self, section=None):
         project = self.resources.store
@@ -471,6 +564,15 @@ class AppController:
 
     def _on_navigator_selected(self, kind, entity_id):
         self.core.select(entity_id)
+
+    def _refresh_map_inspector(self, window_key):
+        if not self.maps.show_inspector_context(window_key):
+            self.inspector_binding.clear_map_context()
+
+    def _map_inspector_changed(self, map_id):
+        key = "map:" + map_id
+        if self.window_manager.active_window_key == key and self.window_manager.find_window(key):
+            self._refresh_map_inspector(key)
 
     def _on_selected_entity_changed(self, entity_id):
         entity = self.cards_service.current_entity

@@ -32,10 +32,12 @@ Inspector карточки оставляет технические свойс�
 
 Cards/Tables/Maps/Dice сохраняют отдельных владельцев ADR-027. Composition root
 связывает публичные контракты, Core/Resources/Media/Navigation и атомарные ProjectActions.
-Один канон EntityCollection/SQLite17/Card8/Map9/Actor1/Rules1(profile2)/Table4/Economy1, assets отдельно, UI state4.
-v0.01 фиксирует базу совместимости. Последующие версии обязаны безопасно мигрировать
+Один канон EntityCollection/SQLite17/Card8/Map9–11/Actor1/Rules1(profile2)/Table4/Economy1,
+assets отдельно, UI state4. v0.01 фиксирует базу совместимости. v0.02 читает эту базу
+и использует проверенную копию перед переходом на Map11. Последующие версии обязаны безопасно мигрировать
 поддерживаемые миры. Неподдерживаемые прототипы и неизвестные будущие версии
 отклоняются без записи. MOW importer/source fields удалены.
+[Ручная приёмка v0.02](docs/validation/v002-owner-acceptance.md)
 
 Welcome перечисляет миры в системном `Документы/LODANDSY/project/` без
 автоматического открытия. Создание и восстановление запрашивают только имя.

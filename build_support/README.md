@@ -1,15 +1,15 @@
-# Windows portable — лист персонажа v2 и экипировка,22.11.2026
+# Windows portable — LODANDSY v0.02
 
-Новая сборка: `LODANDSY-Character-Sheet-v2-2026-11-22.zip` и `.zip.sha256`
-в `.prototype-deps`. Владелец принял итерацию7 в целом; точечная доработка ARU-46/78/84
-и её проверки описаны в `docs/validation/2026-11-20-iteration-7-stabilization.md`.
-Распаковать целиком в новую папку и запустить `LODANDSY.exe`. Python для запуска
-не требуется по структуре frozen package; фактическая clean Windows приёмка этой
-версии ещё обязательна. Прежний W2 preflight её не заменяет.
+Сборка `LODANDSY-v0.02-Windows-2026-11-28.zip` и файл `.zip.sha256` находятся
+в `.prototype-deps`. Распакуйте архив целиком в новую папку и запустите `LODANDSY.exe`.
+Пакет включает собственный Python. Ручная проверка этой сборки на чистой Windows
+без Python остаётся открытой в ARU-64.
+[Ручная приёмка Followup R2](https://github.com/Aruzento/lodandsy/blob/v0.02/docs/validation/v002-owner-acceptance.md)
 
-Текущий формат SQLite16/Card7/Map7/Actor1/Rules1(profile2)/Table3, UI state4. Legacy/миграции отсутствуют;
-старые проекты отклоняются без записи. Проверять на новом тестовом мире, исходные
-пользовательские миры не удалять и не перезаписывать. Миграция тестовых данных не нужна.
+Форматы v0.02 — SQLite17, Card8, Map9–11, Actor1, Rules1 (профиль 5e 2014 версии 2),
+Table4 и Economy1. Раскладка хранится отдельно в UI state4. v0.02 открывает миры
+v0.01. При переходе на Map11 создаётся и проверяется резервная копия до записи.
+[Контракт совместимости](https://github.com/Aruzento/lodandsy/blob/v0.02/docs/adr/040-managed-projects-v001.md)
 
 ## Сборка и проверка
 
@@ -18,7 +18,7 @@ python -m pip install -r requirements-build.lock
 powershell -File build_support/build_windows.ps1 -Python .venv/Scripts/python.exe -SkipPackage
 .prototype-deps/mvp-dist/LODANDSY/LODANDSY.exe --self-test --report .prototype-deps/frozen-smoke.json
 python -m build_support.verify_frozen --report .prototype-deps/frozen-source.json
-python -m build_support.package_windows --archive LODANDSY-Character-Sheet-v2-2026-11-22.zip
+python -m build_support.package_windows --archive LODANDSY-v0.02-Windows-2026-11-28.zip
 ```
 
 Locked stack: CPython3.14.8 x64/PySide6 6.11.2/Qt ADS5.1.1/pyvips3.2.0/
@@ -35,7 +35,7 @@ semantic keyboard input, shared resources, presentation/fog, layout и backup/re
 CI: полный suite на Windows QPA плюс targeted offscreen geometry/data/privacy;
 для Windows offscreen tests регистрируется системный Segoe UI (font discovery там отсутствует).
 
-## Ручной чек-лист:12исправлений+3новых возможности
+## Исторический чек-лист итерации 7
 
 В каждом пункте фиксировать: версия ZIP/SHA, Windows, monitor/DPI, результат и repro.
 `□` означает, что владелец ещё не передал результат именно этой сборки. Автоматические
