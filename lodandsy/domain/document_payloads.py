@@ -129,6 +129,7 @@ def module_payload(document):
             document.shapes,
             document.portals,
             document.notes,
+            document.texts,
         )
     if isinstance(document, TableDocument):
         return TablePayload(document.columns, document.rows, document.wallet)
@@ -155,6 +156,7 @@ def _module_document(entity, payload):
             payload.shapes,
             payload.portals,
             payload.notes,
+            payload.texts,
         )
     if entity.kind == "table":
         return TableDocument(entity.title, key, payload.columns, payload.rows, payload.wallet)
@@ -356,7 +358,7 @@ def validate_project(collection, previous=None):
         if entity.kind != "map":
             continue
         payload = collection.payload(entity.id)
-        for value in (*payload.shapes, *payload.portals, *payload.notes):
+        for value in (*payload.shapes, *payload.portals, *payload.notes, *payload.texts):
             if value.id in tokens or value.id in actors or value.id in entity_ids:
                 raise ValueError("Duplicate vector UUID across maps")
             tokens.add(value.id)
@@ -371,7 +373,9 @@ def validate_project(collection, previous=None):
 
 def _map_ids(payload):
     return {
-        value.id for value in (*payload.tokens, *payload.shapes, *payload.portals, *payload.notes)
+        value.id for value in (
+            *payload.tokens, *payload.shapes, *payload.portals, *payload.notes, *payload.texts,
+        )
     }
 
 

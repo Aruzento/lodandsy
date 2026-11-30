@@ -95,6 +95,7 @@ PATHS = {
     "plus": '<path d="M8 3v10M3 8h10"/>',
     "minus": '<path d="M3 8h10"/>',
     "copy": '<rect x="5" y="5" width="8" height="9" rx="1"/><path d="M3 10V3h7"/>',
+    "map_text": '<path d="M3 4h10M8 4v9m-3 0h6M3 4v2m10-2v2"/>',
     "repeat": '<path d="M12 5a5 5 0 1 0 1 5M12 2v4H8"/>',
     "clear": '<path d="M3 4h10M6 4V2h4v2M5 7l1 7h4l1-7"/>',
     "backup": '<path d="M2 7h12v7H2zM2 7l2-4h8l2 4M6 10h4"/>',

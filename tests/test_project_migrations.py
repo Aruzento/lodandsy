@@ -18,7 +18,7 @@ from lodandsy.application.sqlite_project_store import (
     SQLiteProjectStore,
     connect_database,
 )
-from lodandsy.domain.map_document import MapNote
+from lodandsy.domain.map_document import MapNote, MapText
 from tests.test_map_tokens_grid import open_map
 
 pytest_plugins = ["tests.project_fixture"]
@@ -149,6 +149,62 @@ def test_map11_upgrade_checks_backup_and_preserves_older_world(
         assert reopened.load() == upgraded
         reopened.save(replace(upgraded, revision=upgraded.revision + 1))
     assert tuple(tmp_path.glob("LODANDSY-before-Map11-*.lodbackup")) == (archived,)
+
+
+@pytest.mark.parametrize("version", [9, 10, 11])
+def test_map12_preserves_old_maps_and_requires_verified_backup(
+    project, tmp_path, qtbot, monkeypatch, version,
+):
+    app, projects = project
+    document, _ = open_map(app, projects, tmp_path, qtbot)
+    service = app.maps_service
+    card = app.create_card("Решётка", card_type="object")
+    if version >= 10:
+        app.actions.place_card(document.id, card.id, 100, 110, rotation=12.25)
+    if version == 11:
+        note = app.create_card("Маршрут", card_type="note")
+        service.put_vector(document.id, MapNote(note.id, "note", 30, 40))
+    other = service.create_map("Соседняя карта", document.asset_id)
+    assert projects.save_current()
+    store = projects.store
+    original = store.load()
+    prior_versions = {document.id: version, other.id: 9}
+    version_query = "SELECT id,payload_version FROM map_document"
+    with closing(connect_database(store.path, readonly=True)) as connection:
+        assert dict(connection.execute(version_query)) == prior_versions
+    assert all(not value.texts for value in original.maps)
+    before = store.path.read_bytes()
+    text = MapText("Надпись\nнад туманом", 90.125, 120, 29.375, "turquoise", True)
+    upgraded = replace(original, revision=original.revision + 1, maps=tuple(
+        replace(value, texts=(text,)) if value.id == document.id else value
+        for value in original.maps
+    ))
+
+    def refuse_restore(*args, **kwargs):
+        raise OSError("injected Map12 verification failure")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(store, "restore_with_snapshot", refuse_restore)
+        with pytest.raises(OSError, match="Map12 verification"):
+            store.save(upgraded)
+    assert store.path.read_bytes() == before and store.load() == original
+    pattern = "LODANDSY-before-Map12-*.lodbackup"
+    failed_backups = set(tmp_path.glob(pattern))
+    store.save(upgraded)
+    with closing(connect_database(store.path, readonly=True)) as connection:
+        versions = dict(connection.execute(version_query))
+        assert versions == {document.id: 12, other.id: 9}
+    backup, = set(tmp_path.glob(pattern)) - failed_backups
+    with closing(SQLiteProjectStore.restore(backup, tmp_path / "before-map12")) as restored:
+        assert restored.load() == original and restored.project_id == store.project_id
+    root = store.root
+    store.close()
+    with closing(SQLiteProjectStore.open(root)) as reopened:
+        assert reopened.load() == upgraded
+        reopened.save(replace(original, revision=upgraded.revision + 1))
+        with closing(connect_database(reopened.path, readonly=True)) as connection:
+            assert dict(connection.execute(version_query)) == versions
+    assert set(tmp_path.glob(pattern)) == failed_backups | {backup}
 
 
 @pytest.mark.parametrize("stage", ["backup", "verification"])

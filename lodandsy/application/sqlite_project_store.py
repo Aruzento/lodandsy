@@ -37,6 +37,7 @@ from lodandsy.domain.map_document import (
     MapNote,
     MapPortal,
     MapShape,
+    MapText,
     PlacedAssetObject,
     TokenInstance,
 )
@@ -55,6 +56,7 @@ RESTORE_STAGE = "Восстановление резервной копии"
 VERIFY_STAGE = "Пробное восстановление Map10"
 TRANSFORM_MAP_VERSION = 10
 ANNOTATION_MAP_VERSION = 11
+TEXT_MAP_VERSION = 12
 TOKEN_FIELDS = {
     "x", "y", "cells_w", "cells_h", "z", "label_override", "image_override", "kind_override",
     "layer_id",
@@ -322,6 +324,8 @@ def _entity_delta(before, after, rewrite_all):
 def _map_write_version(document, previous, changed):
     if not changed and previous is not None:
         return previous
+    if previous == TEXT_MAP_VERSION or document.texts:
+        return TEXT_MAP_VERSION
     if previous == ANNOTATION_MAP_VERSION or document.notes or any(
         token.hidden or token.dead for token in document.tokens
     ):
@@ -334,7 +338,7 @@ def _map_write_version(document, previous, changed):
 
 
 def _map_token_fields(version):
-    if version == ANNOTATION_MAP_VERSION:
+    if version >= ANNOTATION_MAP_VERSION:
         return TOKEN_FIELDS | {"rotation", "hidden", "dead"}
     if version == TRANSFORM_MAP_VERSION:
         return TOKEN_FIELDS | {"rotation"}
@@ -362,8 +366,10 @@ def _write_maps(connection, maps, versions):
             "shapes": [asdict(v) for v in document.shapes],
             "portals": [asdict(v) for v in document.portals],
         }
-        if version == ANNOTATION_MAP_VERSION:
+        if version >= ANNOTATION_MAP_VERSION:
             vector_data["notes"] = [asdict(v) for v in document.notes]
+        if version == TEXT_MAP_VERSION:
+            vector_data["texts"] = [asdict(v) for v in document.texts]
         connection.execute(
             "INSERT INTO map_document VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
             "asset_id=excluded.asset_id,payload_version=excluded.payload_version,"
@@ -798,7 +804,8 @@ class SQLiteProjectStore:
         maps, tables = [], []
         try:
             versions = dict(connection.execute("SELECT id,payload_version FROM map_document"))
-            if any(v not in (7, 8, 9, 10, ANNOTATION_MAP_VERSION) for v in versions.values()):
+            if any(v not in (7, 8, 9, 10, ANNOTATION_MAP_VERSION, TEXT_MAP_VERSION)
+                   for v in versions.values()):
                 raise ValueError("Unsupported Map version")
             token_rows = {}
             for key, map_id, ordinal, card_id, actor_id, placement in connection.execute(
@@ -836,10 +843,19 @@ class SQLiteProjectStore:
                 if version == 7:
                     vector_data = {"objects": vector_data, "shapes": [], "portals": []}
                 fields = {"objects", "shapes", "portals"}
-                if version == ANNOTATION_MAP_VERSION:
+                if version >= ANNOTATION_MAP_VERSION:
                     fields.add("notes")
+                if version == TEXT_MAP_VERSION:
+                    fields.add("texts")
                 if not isinstance(vector_data, dict) or vector_data.keys() != fields:
                     raise ValueError("Invalid map vectors")
+                texts = vector_data.get("texts", [])
+                if not isinstance(texts, list) or any(
+                    not isinstance(value, dict)
+                    or value.keys() != {"id", "text", "x", "y", "size", "color", "locked"}
+                    for value in texts
+                ):
+                    raise ValueError("Invalid map text fields")
                 grid = json.loads(grid)
                 if not isinstance(grid, dict):
                     raise ValueError("Invalid map payload")
@@ -860,6 +876,7 @@ class SQLiteProjectStore:
                         ),
                         tuple(MapPortal(**v) for v in vector_data["portals"]),
                         tuple(MapNote(**v) for v in vector_data.get("notes", ())),
+                        tuple(MapText(**v) for v in texts),
                     )
                 )
             columns, rows, cells = {}, {}, {}

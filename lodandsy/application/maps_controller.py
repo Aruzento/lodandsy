@@ -15,7 +15,7 @@ from lodandsy.application.clipboard import clipboard_writer
 from lodandsy.application.fog_geometry import state_path
 from lodandsy.application.map_pyramid import MAX_SOURCE_BYTES, ensure_pyramid
 from lodandsy.application.map_tiles import MapTiles
-from lodandsy.domain.map_document import MapPortal, PlacedAssetObject, resolve_token
+from lodandsy.domain.map_document import MapPortal, MapText, PlacedAssetObject, resolve_token
 from lodandsy.domain.module_values import validate_id
 from lodandsy.ui.entity_picker import EntityPicker
 from lodandsy.ui.map_editor import MapEditorWidget
@@ -316,10 +316,10 @@ class MapsController(QObject):
 
                 def put_vector(value):
                     document = self.service.get_map(map_id)
-                    created = all(
-                        v.id != value.id
-                        for v in (*document.shapes, *document.portals, *document.notes)
+                    vectors = (
+                        *document.shapes, *document.portals, *document.notes, *document.texts,
                     )
+                    created = all(v.id != value.id for v in vectors)
                     if self._put_vector(map_id, value) and created:
                         widget.tool_state.activate("select")
 
@@ -329,6 +329,9 @@ class MapsController(QObject):
                 )
                 widget.view.note_add_requested.connect(
                     lambda x, y: self._place_note(map_id, x, y, widget)
+                )
+                widget.view.text_add_requested.connect(
+                    lambda x, y: self._place_text(map_id, x, y, widget)
                 )
                 widget.tools.show_token_requested.connect(
                     lambda: self._token_action(map_id, widget.view.selected_token_id(), "show")
@@ -852,6 +855,23 @@ class MapsController(QObject):
         except ValueError as error:
             self._error(str(error))
 
+    def _place_text(self, map_id, x, y, widget):
+        generation = self.service.core.generation
+        text, accepted = QInputDialog.getMultiLineText(
+            self.window, "Текст на карте", "Надпись для ведущего", "",
+        )
+        window = self.windows.find_window("map:" + map_id)
+        if (not accepted or generation != self.service.core.generation
+                or window is None or window.widget() is not widget):
+            return
+        try:
+            value = MapText(text, x, y)
+            if self._put_vector(map_id, value):
+                widget.tool_state.activate("select")
+                widget.vector_tools.select(value)
+        except ValueError as error:
+            self._error(str(error))
+
     def _note_action(self, map_id, key, action):
         document = self.service.find_map(map_id)
         note = next((v for v in document.notes if v.id == key), None) if document else None
@@ -889,6 +909,7 @@ class MapsController(QObject):
             widget.vector_tools.inspector,
             widget.vector_tools.portal_inspector,
             widget.vector_tools.note_inspector,
+            widget.vector_tools.text_inspector,
             widget.tools.measurement,
             widget.tools.hidden_token,
         ):
@@ -908,6 +929,9 @@ class MapsController(QObject):
         self.show_inspector_control(
             widget.tools.measurement if token and not token.hidden else None
         )
+        if widget.tool_state.active == "text":
+            self.show_inspector_page(widget.vector_tools.text_inspector)
+            return True
         if widget.tool_state.active != "select":
             self.show_inspector_page(widget.tools.context)
             return True

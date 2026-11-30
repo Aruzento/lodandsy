@@ -85,6 +85,7 @@ class MapView(QGraphicsView):
     token_selected = Signal(str)
     token_add_requested = Signal(float, float)
     note_add_requested = Signal(float, float)
+    text_add_requested = Signal(float, float)
     tool_changed = Signal(str)
     model_changed = Signal()
 
@@ -105,6 +106,7 @@ class MapView(QGraphicsView):
         self.vector_shapes = ()
         self.vector_portals = ()
         self.vector_notes = ()
+        self.vector_texts = ()
         self.measurement = None
         self.measurement_mode = QSettings().value("maps/measurement", "grid")
         if self.measurement_mode not in {"grid", "geometry"}:
@@ -373,6 +375,7 @@ class MapView(QGraphicsView):
         self.vector_shapes = document.shapes
         self.vector_portals = document.portals if self.role != "player" else ()
         self.vector_notes = document.notes if self.role == "viewer" else ()
+        self.vector_texts = document.texts if self.role == "viewer" else ()
         self.grid = document.grid
         previous = {item.token.id: item for item in self._tokens}
         tokens = (tuple(token for token in document.tokens if not token.hidden)

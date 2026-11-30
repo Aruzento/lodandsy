@@ -348,17 +348,46 @@ class MapNote:
             raise ValueError("Некорректная подпись заметки")
 
 
-def validate_vectors(shapes, portals, notes):
-    for values, kind in ((shapes, MapShape), (portals, MapPortal), (notes, MapNote)):
+MAP_TEXT_MIN_SIZE = 4
+MAP_TEXT_MAX_SIZE = 512
+MAP_TEXT_COLORS = ("violet", "turquoise")
+
+
+@dataclass(frozen=True, slots=True)
+class MapText:
+    text: str
+    x: float
+    y: float
+    size: float = 28
+    color: str = "violet"
+    locked: bool = False
+    id: str = field(default_factory=lambda: str(uuid4()))
+
+    def __post_init__(self):
+        validate_id(self.id)
+        if (
+            not isinstance(self.text, str) or not self.text.strip() or len(self.text) > 2000
+            or self.text.count("\n") >= 32
+            or any(ord(char) < 32 and char not in "\n\t" for char in self.text)
+        ):
+            raise ValueError("Введите до 2000 символов в пределах 32 строк")
+        _number(self.x, 0, 1e9, "координата надписи")
+        _number(self.y, 0, 1e9, "координата надписи")
+        _number(self.size, MAP_TEXT_MIN_SIZE, MAP_TEXT_MAX_SIZE, "размер надписи")
+        if self.color not in MAP_TEXT_COLORS or type(self.locked) is not bool:
+            raise ValueError("Некорректный цвет или состояние надписи")
+
+
+def validate_vectors(shapes, portals, notes, texts):
+    for values, kind in (
+        (shapes, MapShape), (portals, MapPortal), (notes, MapNote), (texts, MapText),
+    ):
         if (
             not isinstance(values, tuple)
-            or len(values) > 10000
+            or len(values) > (512 if kind is MapText else 10000)
             or not all(isinstance(v, kind) for v in values)
         ):
             raise ValueError("Некорректные инструменты карты")
-    ids = [v.id for v in (*shapes, *portals, *notes)]
-    if len(set(ids)) != len(ids):
-        raise ValueError("Повторяющийся UUID фигуры/портала")
 
 
 @dataclass(frozen=True, slots=True)
@@ -375,6 +404,7 @@ class MapDocument:
     shapes: tuple = ()
     portals: tuple = ()
     notes: tuple[MapNote, ...] = ()
+    texts: tuple[MapText, ...] = ()
 
     def __post_init__(self):
         validate_id(self.id)
@@ -385,10 +415,11 @@ class MapDocument:
         if type(self.layers_initialized) is not bool:
             raise ValueError("Invalid layer initialization state")
         validate_map_contents(self.tokens, self.grid, self.layers, self.objects)
-        validate_vectors(self.shapes, self.portals, self.notes)
+        validate_vectors(self.shapes, self.portals, self.notes, self.texts)
         identifiers = [
             v.id for v in (
-                *self.tokens, *self.layers, *self.objects, *self.shapes, *self.portals, *self.notes
+                *self.tokens, *self.layers, *self.objects, *self.shapes, *self.portals,
+                *self.notes, *self.texts,
             )
         ]
         if len(set(identifiers)) != len(identifiers):
@@ -407,7 +438,8 @@ class MapPayload:
     shapes: tuple = ()
     portals: tuple = ()
     notes: tuple[MapNote, ...] = ()
-    version: int = field(default=11, init=False)
+    texts: tuple[MapText, ...] = ()
+    version: int = field(default=12, init=False)
 
     def __post_init__(self):
         validate_id(self.asset_id)
@@ -416,10 +448,11 @@ class MapPayload:
         if type(self.layers_initialized) is not bool:
             raise ValueError("Invalid layer initialization state")
         validate_map_contents(self.tokens, self.grid, self.layers, self.objects)
-        validate_vectors(self.shapes, self.portals, self.notes)
+        validate_vectors(self.shapes, self.portals, self.notes, self.texts)
         identifiers = [
             v.id for v in (
-                *self.tokens, *self.layers, *self.objects, *self.shapes, *self.portals, *self.notes
+                *self.tokens, *self.layers, *self.objects, *self.shapes, *self.portals,
+                *self.notes, *self.texts,
             )
         ]
         if len(set(identifiers)) != len(identifiers):

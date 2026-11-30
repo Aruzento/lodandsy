@@ -28,7 +28,7 @@ from lodandsy.application.sqlite_project_store import SQLiteProjectStore
 from lodandsy.application.workspace_state import capture_workspace
 from lodandsy.domain.currency import CUSTOM, RATE_SCALE, CoinAmount
 from lodandsy.domain.item_categories import STANDARD_CATEGORIES
-from lodandsy.domain.map_document import MapGrid, MapPortal, MapShape
+from lodandsy.domain.map_document import MapGrid, MapPortal, MapShape, MapText
 from lodandsy.domain.table_document import ColumnDefinition, RowRecord
 from lodandsy.ui.app_shell import AppShell
 from lodandsy.ui.game_labels import ATTRIBUTES_PAGE, MODIFIERS_PAGE
@@ -620,13 +620,20 @@ def main():
             map_wallet = (CoinAmount(controller.economy.currency.base_id, 2),)
             controller.actions.set_wallet(inventory.target_id, map_wallet, expected=())
             controller.maps_service.edit_token(document.id, item_token.id, hidden=True, dead=True)
+            assert project.save_current()
+            assert list(project.store.root.parent.glob("LODANDSY-before-Map11-*.lodbackup"))
+            text = MapText("Надпись\nдля ведущего", 225, 175, color="turquoise", locked=True)
+            controller.maps_service.put_vector(document.id, text)
+            assert map_widget.view.vector_texts == (text,)
+            assert not map_editor.view.vector_texts
             presentation = controller.maps.open_presentation(document.id)
             wait(app, lambda: presentation.view._display_ready)
             assert not presentation.view.vector_notes
+            assert not presentation.view.vector_texts
             assert item_token.id not in {item.token.id for item in presentation.view._tokens}
             controller.maps.close_presentation(document.id)
             assert project.save_current()
-            assert list(project.store.root.parent.glob("LODANDSY-before-Map11-*.lodbackup"))
+            assert list(project.store.root.parent.glob("LODANDSY-before-Map12-*.lodbackup"))
             expected = project.store.load()
             print("Smoke: snapshot saved", flush=True)
             project._save_ui_state()
@@ -658,6 +665,7 @@ def main():
             result = {
                 "map_editor_canvas_transform_and_duplicate": True,
                 "map11_hidden_tokens_and_gm_notes": True,
+                "map12_gm_text_and_verified_backup": True,
                 "map_note_owns_distinct_child_document_and_inventory_wallet": True,
                 "player_presentation_shared_tiles_vector_fog": True,
                 "passed": True,

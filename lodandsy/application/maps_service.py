@@ -32,6 +32,7 @@ def map_payload(document):
         document.shapes,
         document.portals,
         document.notes,
+        document.texts,
     )
 
 
@@ -121,6 +122,7 @@ class MapEdit(QUndoCommand):
                 "shapes",
                 "portals",
                 "notes",
+                "texts",
             )
             if getattr(before, key) != getattr(after, key)
         )
@@ -139,7 +141,7 @@ class MapEdit(QUndoCommand):
                 getattr(target, field),
                 getattr(current, field),
             )
-            if field in {"tokens", "layers", "objects", "shapes", "portals", "notes"}:
+            if field in {"tokens", "layers", "objects", "shapes", "portals", "notes", "texts"}:
                 old_ids, new_ids = {v.id: v for v in old}, {v.id: v for v in new}
                 values = {v.id: v for v in actual}
                 touched = {
@@ -233,6 +235,7 @@ class MapsService(QObject):
                 p.shapes,
                 p.portals,
                 p.notes,
+                p.texts,
             ),
         )
 
@@ -354,6 +357,7 @@ class MapsService(QObject):
             "shapes",
             "portals",
             "notes",
+            "texts",
         }:
             raise ValueError("Изменять ID или источник карты этой командой нельзя")
         before = self.get_map(map_id)
@@ -365,15 +369,16 @@ class MapsService(QObject):
             self._put_map(after, record=operation)
 
     def put_vector(self, map_id, value):
-        from lodandsy.domain.map_document import MapNote, MapPortal, MapShape
+        from lodandsy.domain.map_document import MapNote, MapPortal, MapShape, MapText
 
         kinds = {
             MapShape: ("shapes", "Изменить фигуру"),
             MapPortal: ("portals", "Изменить портал"),
             MapNote: ("notes", "Изменить заметку карты"),
+            MapText: ("texts", "Изменить надпись"),
         }
         if type(value) not in kinds:
-            raise ValueError("Ожидается фигура, портал или заметка")
+            raise ValueError("Неизвестный тип отметки карты")
         field, command = kinds[type(value)]
         document = self.get_map(map_id)
         values = getattr(document, field)
@@ -390,7 +395,7 @@ class MapsService(QObject):
         document = self.get_map(map_id)
         changes = {
             field: tuple(v for v in getattr(document, field) if v.id != key)
-            for field in ("shapes", "portals", "notes")
+            for field in ("shapes", "portals", "notes", "texts")
         }
         self.edit_map(map_id, command="Удалить отметку карты", **changes)
 

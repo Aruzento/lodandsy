@@ -2,10 +2,13 @@
 
 import math
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import (
     QColor,
+    QFont,
+    QFontMetricsF,
     QIcon,
     QPainter,
     QPainterPath,
@@ -15,12 +18,15 @@ from PySide6.QtGui import (
     QTransform,
 )
 from PySide6.QtWidgets import (
+    QCheckBox,
     QColorDialog,
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QLabel,
     QLineEdit,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -28,10 +34,13 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from lodandsy.domain.map_document import (
+    MAP_TEXT_MAX_SIZE,
+    MAP_TEXT_MIN_SIZE,
     MAX_TOKEN_EXTENT,
     MapNote,
     MapPortal,
     MapShape,
+    MapText,
     TokenInstance,
 )
 from lodandsy.domain.map_measurements import distance
@@ -39,6 +48,9 @@ from lodandsy.ui.icons import icon
 from lodandsy.ui.map_annotations import TokenItem
 
 TOKEN_TRANSFORMS = {"resize_token", "rotate_token"}
+TEXT_TRANSFORMS = {"move_text", "resize_text"}
+TEXT_COLORS = {"violet": ("Фиолетовый", "#c4aaff"), "turquoise": ("Бирюзовый", "#66ddd2")}
+TEXT_PATH_SIZE = 64
 TRANSFORM_KEYS = {
     Qt.Key.Key_Alt: Qt.KeyboardModifier.AltModifier,
     Qt.Key.Key_Shift: Qt.KeyboardModifier.ShiftModifier,
@@ -148,6 +160,24 @@ def paint_transform_handles(painter, view, item):
     matrix, rect = item.sceneTransform(), item.boundingRect()
     corners = tuple(matrix.map(point) for point in resize_corners(rect))
     paint_edit_handles(painter, (*corners, rotation_handle(view, matrix, rect)), frame=corners)
+
+
+@lru_cache(maxsize=256)
+def text_outline(text, family):
+    font = QFont(family)
+    font.setPixelSize(TEXT_PATH_SIZE)
+    metrics, path = QFontMetricsF(font), QPainterPath()
+    for index, line in enumerate(text.split("\n")):
+        path.addText(QPointF(0, index * metrics.lineSpacing()), font, line.expandtabs(4))
+    origin = path.boundingRect().topLeft()
+    return path.translated(-origin)
+
+
+def text_geometry(view, value):
+    outline = text_outline(value.text, view.font().family())
+    matrix = QTransform().translate(value.x, value.y)
+    matrix.scale(value.size / TEXT_PATH_SIZE, value.size / TEXT_PATH_SIZE)
+    return outline, matrix, matrix.mapRect(outline.boundingRect())
 
 
 def anchored_resize(rect, matrix, corner, delta, modifiers, max_x, max_y):
@@ -339,6 +369,19 @@ def paint_vectors(view, painter):
             if note.label or not valid:
                 painter.drawText(QPointF(center.x() + 16, center.y() + 4), label)
             painter.restore()
+    if view.role == "viewer":
+        for value in view.vector_texts:
+            if tools and isinstance(tools.preview, MapText) and tools.preview.id == value.id:
+                value = tools.preview
+            outline, matrix, bounds = text_geometry(view, value)
+            if bounds.intersects(exposed):
+                painter.save()
+                painter.setWorldTransform(matrix, True)
+                pen = QPen(QColor("#191919"), 2)
+                pen.setCosmetic(True)
+                painter.strokePath(outline, pen)
+                painter.fillPath(outline, QColor(TEXT_COLORS[value.color][1]))
+                painter.restore()
     if tools:
         tools.paint_handles(painter)
     painter.restore()
@@ -407,6 +450,50 @@ class VectorTools(QWidget):
         open_note = QPushButton(icon("card_note"), "Открыть заметку")
         open_note.clicked.connect(lambda: self.note_action.emit(self.selected, "open"))
         note_form.addRow(open_note)
+        self.text_inspector = QWidget()
+        self.destroyed.connect(self.text_inspector.deleteLater)
+        text_layout = QVBoxLayout(self.text_inspector)
+        self.text_picker = QComboBox()
+        self.text_picker.setAccessibleName("Надписи текущей карты")
+        self.text_picker.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon,
+        )
+        self.text_picker.setMinimumContentsLength(12)
+        self.text_picker.activated.connect(self._pick_text)
+        text_layout.addWidget(self.text_picker)
+        self.text_properties = QWidget()
+        text_form = QFormLayout(self.text_properties)
+        text_form.setContentsMargins(0, 0, 0, 0)
+        self.text_edit = QPlainTextEdit()
+        self.text_edit.setAccessibleName("Содержимое надписи")
+        self.text_edit.setFixedHeight(82)
+        self.text_size = QDoubleSpinBox()
+        self.text_size.setRange(MAP_TEXT_MIN_SIZE, MAP_TEXT_MAX_SIZE)
+        self.text_size.setDecimals(2)
+        self.text_size.setAccessibleName("Размер текста")
+        self.text_color = QComboBox()
+        for key, (title, color) in TEXT_COLORS.items():
+            swatch = QPixmap(16, 16)
+            swatch.fill(QColor(color))
+            self.text_color.addItem(QIcon(swatch), title, key)
+        self.text_color.setAccessibleName("Цвет надписи")
+        self.text_lock = QCheckBox("Заблокировать")
+        self.text_lock.toggled.connect(self._set_text_locked)
+        self.text_feedback = QLabel()
+        self.text_feedback.setWordWrap(True)
+        text_form.addRow(self.text_edit)
+        text_form.addRow("Размер", self.text_size)
+        text_form.addRow("Цвет", self.text_color)
+        text_form.addRow(self.text_lock)
+        self.text_apply = QPushButton("Применить")
+        self.text_apply.clicked.connect(self._apply_text_properties)
+        text_form.addRow(self.text_apply)
+        text_form.addRow(self.text_feedback)
+        text_layout.addWidget(self.text_properties)
+        self._text_list = None
+        self._shown_text = None
+        self._refresh_text_inspector()
+        view.tool_state.changed.connect(self._cancel_stale_transform)
         view.viewport().installEventFilter(self)
         view.installEventFilter(self)
         view.viewport().setMouseTracking(True)
@@ -455,6 +542,74 @@ class VectorTools(QWidget):
     def selected_note(self):
         return next((v for v in self.view.vector_notes if v.id == self.selected), None)
 
+    def selected_text(self):
+        return next((v for v in self.view.vector_texts if v.id == self.selected), None)
+
+    def _canvas_text(self):
+        value = self.selected_text()
+        return value if value is not None and not value.locked else None
+
+    def _text_at(self, point):
+        return next((v for v in reversed(self.view.vector_texts)
+                     if not v.locked and text_geometry(self.view, v)[2].contains(point)), None)
+
+    def _text_handle(self, point):
+        if (value := self._canvas_text()) is not None:
+            corners = resize_corners(text_geometry(self.view, value)[2])
+            corner = min(corners, key=lambda p: self.handle_distance_squared(point, p))
+            if self.near(point, corner):
+                return corner
+        return None
+
+    def _pick_text(self, index):
+        key = self.text_picker.itemData(index)
+        self.select(next((v for v in self.view.vector_texts if v.id == key), None))
+
+    def _refresh_text_inspector(self, *_):
+        value = self.selected_text()
+        self.text_picker.setVisible(self.view.tool_state.active == "text")
+        with QSignalBlocker(self.text_picker):
+            if self._text_list is not self.view.vector_texts:
+                self._text_list = self.view.vector_texts
+                self.text_picker.clear()
+                self.text_picker.addItem(
+                    "Выберите надпись" if self._text_list else "На карте нет надписей", None,
+                )
+                for index, item in enumerate(self._text_list, 1):
+                    title = " ".join(item.text.split())[:48]
+                    suffix = " · заблокирована" if item.locked else ""
+                    self.text_picker.addItem(f"{index}. {title}{suffix}", item.id)
+            self.text_picker.setCurrentIndex(self.text_picker.findData(value.id) if value else 0)
+        self.text_properties.setVisible(value is not None)
+        if value == self._shown_text:
+            return
+        self._shown_text = value
+        self.text_feedback.clear()
+        if value is not None:
+            self.text_edit.setPlainText(value.text)
+            self.text_size.setValue(value.size)
+            self._shown_text_size = self.text_size.value()
+            self.text_color.setCurrentIndex(self.text_color.findData(value.color))
+            with QSignalBlocker(self.text_lock):
+                self.text_lock.setChecked(value.locked)
+
+    def _apply_text_properties(self):
+        if (value := self.selected_text()) is not None:
+            size = self.text_size.value()
+            if size == self._shown_text_size:
+                size = value.size
+            try:
+                self.committed.emit(replace(
+                    value, text=self.text_edit.toPlainText(), size=size,
+                    color=self.text_color.currentData(),
+                ))
+            except ValueError as error:
+                self.text_feedback.setText(str(error))
+
+    def _set_text_locked(self, locked):
+        if (value := self.selected_text()) is not None:
+            self.committed.emit(replace(value, locked=locked))
+
     def edit_selected_portal(self):
         if portal := self.selected_portal():
             self.portal_edited.emit(portal.id)
@@ -467,19 +622,26 @@ class VectorTools(QWidget):
                 return self.portal_inspector
             if self.selected_note() is not None:
                 return self.note_inspector
+            if self._canvas_text() is not None:
+                return self.text_inspector
         return None
 
     def selected_transform_item(self):
         item = self.transform_selection
         return item if item is not None and isValid(item) and item.can_transform else None
 
-    def _cancel_stale_transform(self):
+    def _cancel_stale_transform(self, *_):
         if self.gesture and self.gesture[0] in TOKEN_TRANSFORMS:
             resize = self.gesture[1]
             if resize.item is not self.selected_transform_item() or not resize.is_current():
                 self.cancel()
         if self.selected is not None and self.inspector_page() is None:
-            self.select(None)
+            if self.view.tool_state.active != "text" or self.selected_text() is None:
+                self.select(None)
+        if self.gesture and self.gesture[0] in TEXT_TRANSFORMS:
+            if self._canvas_text() != self.gesture[1]:
+                self.cancel()
+        self._refresh_text_inspector()
 
     def _token_selection_changed(self):
         if not isValid(self.view):
@@ -507,6 +669,7 @@ class VectorTools(QWidget):
                 self.opacity.setValue(value.opacity * 100)
                 self.rotation.setValue(value.rotation)
         self.inspector_requested.emit(self.inspector_page())
+        self._refresh_text_inspector()
         self.view.viewport().update()
 
     def apply_properties(self):
@@ -532,6 +695,8 @@ class VectorTools(QWidget):
 
     def delete(self):
         if self.selected:
+            if (value := self.selected_text()) is not None and value.locked:
+                return
             self.removed.emit(self.selected)
             self.selected = None
             self.cancel()
@@ -575,6 +740,10 @@ class VectorTools(QWidget):
             paint_edit_handles(painter, self.handles(value))
         if (item := self.selected_transform_item()) is not None:
             paint_transform_handles(painter, self.view, item)
+        if self.mode in {"select", "vertices"} and (text := self._canvas_text()) is not None:
+            bounds = text_geometry(self.view, self.preview or text)[2]
+            corners = resize_corners(bounds)
+            paint_edit_handles(painter, corners, frame=corners)
         if self.points:
             path = QPainterPath(QPointF(*self.points[0]))
             for p in self.points[1:]:
@@ -650,13 +819,25 @@ class VectorTools(QWidget):
                 item = self.selected_transform_item()
                 hover = (
                     item is not None and self._object_handle(item, point) is not None
-                ) or (value and any(self.near(point, p) for p in self.handles(value)))
+                ) or self._text_handle(point) is not None or (
+                    value and any(self.near(point, p) for p in self.handles(value))
+                )
                 self.view.viewport().setCursor(
                     Qt.CursorShape.CrossCursor if hover else Qt.CursorShape.ArrowCursor
                 )
             self.view.viewport().update()
             return bool(self.gesture or self.points or self.mode not in {"select", "vertices"})
         if event.button() == Qt.MouseButton.RightButton and kind == QEvent.Type.MouseButtonPress:
+            text = self._text_at(point) if self.mode in {"select", "vertices"} else None
+            if text is not None:
+                self.select(text)
+                menu = QMenu(self)
+                delete = menu.addAction(icon("delete"), "Удалить надпись")
+                chosen = menu.exec(event.globalPosition().toPoint())
+                if chosen == delete and self._canvas_text() == text:
+                    self.delete()
+                menu.deleteLater()
+                return True
             note = next((v for v in reversed(self.view.vector_notes)
                          if self.near(point, QPointF(v.x, v.y), 14)), None)
             if note is not None:
@@ -698,13 +879,14 @@ class VectorTools(QWidget):
                     self.token_transformed.emit(edit.token, candidate)
                 return True
             mode = self.gesture[0]
-            if mode in {"note", "portal"}:
+            if mode in {"note", "portal", *TEXT_TRANSFORMS}:
                 self.update_gesture(point, event.modifiers())
             value = self.preview
             previous = self.gesture[1]
             current = (
                 self.selected_note() if mode == "note" else
-                self.selected_portal() if mode == "portal" else self.value()
+                self.selected_portal() if mode == "portal" else
+                self._canvas_text() if mode in TEXT_TRANSFORMS else self.value()
             )
             if previous and current != previous:
                 self.notice.setText("Фигура изменена другим представлением. Повторите жест.")
@@ -732,6 +914,14 @@ class VectorTools(QWidget):
                     )
                     self.gesture = (handle[0], edit, point, handle[1])
                     return True
+            corner = self._text_handle(point)
+            if corner is not None:
+                self.gesture = ("resize_text", self._canvas_text(), point, corner)
+                return True
+            if (text := self._text_at(point)) is not None:
+                self.select(text)
+                self.gesture = ("move_text", text, point, None)
+                return True
             for note in reversed(self.view.vector_notes):
                 if self.near(point, QPointF(note.x, note.y), 14):
                     self.select(note)
@@ -838,13 +1028,27 @@ class VectorTools(QWidget):
                         y=start.y(),
                         rotation=math.degrees(math.atan2(dy, dx)) if self.mode == "cone" else 0,
                     )
-            elif mode in {"move", "portal", "note"}:
+            elif mode in {"move", "portal", "note", "move_text"}:
                 delta = point - start
                 x, y = value.x + delta.x(), value.y + delta.y()
                 if mode != "move":
                     x = max(0, min(self.view.map_width, x))
                     y = max(0, min(self.view.map_height, y))
                 value = replace(value, x=x, y=y)
+            elif mode == "resize_text":
+                rect = text_geometry(self.view, value)[2]
+                if rect.isEmpty() or point == start:
+                    self.preview = value
+                    self.view.viewport().update()
+                    return
+                anchor, factor, _ = resize_factors(
+                    rect, index, index + point - start, modifiers, uniform=True, minimum=None,
+                )
+                size = max(MAP_TEXT_MIN_SIZE, min(MAP_TEXT_MAX_SIZE, value.size * factor))
+                origin = anchor + (QPointF(value.x, value.y) - anchor) * (size / value.size)
+                value = replace(
+                    value, size=size, x=max(0, origin.x()), y=max(0, origin.y()),
+                )
             elif mode == "rotate":
                 angle = rotation_for_drag(
                     value.rotation, QPointF(value.x, value.y), start, point, modifiers,

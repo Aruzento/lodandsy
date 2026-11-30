@@ -36,6 +36,7 @@ LABELS = {
     "pan": "Рука",
     "token": "Добавить токен",
     "note": "Заметка",
+    "text": "Текст",
     "vertices": "Редактировать вершины",
     "portal": "Портал",
     "fog_hide": "Кисть тумана",
@@ -49,6 +50,7 @@ HINTS = {
     "pan": "Рука · H. Перетащите карту. Space — временная панорама.",
     "token": "Щёлкните по карте, чтобы выбрать и добавить токен.",
     "note": "Щёлкните по карте, чтобы привязать заметку или инвентарь. Маркер виден ведущему.",
+    "text": "Щёлкните по карте, чтобы добавить надпись для ведущего.",
     "vertices": "Выберите фигуру и перетащите вершину. Escape — отмена.",
     "portal": "Щёлкните по карте и выберите назначение портала.",
     "figure": "Фигуры видны игрокам поверх тумана. Enter — завершить, Escape — отмена.",
@@ -189,7 +191,7 @@ class MapToolState(QObject):
         if (
             watched is self.view.viewport()
             and kind == QEvent.Type.MouseButtonPress
-            and self.active in {"token", "note"}
+            and self.active in {"token", "note", "text"}
             and event.button() == Qt.MouseButton.LeftButton
         ):
             point = self.view.mapToScene(event.position().toPoint())
@@ -199,8 +201,11 @@ class MapToolState(QObject):
                 and 0 <= point.y() <= self.view.map_height
             ):
                 self.view.setFocus()
-                requested = (self.view.token_add_requested if self.active == "token"
-                             else self.view.note_add_requested)
+                requested = {
+                    "token": self.view.token_add_requested,
+                    "note": self.view.note_add_requested,
+                    "text": self.view.text_add_requested,
+                }[self.active]
                 requested.emit(point.x(), point.y())
             return True
         return False
@@ -268,7 +273,7 @@ class MapToolbars(QObject):
         groups = (
             ("select", "pan"),
             ("token",),
-            ("shape", "portal", "note"),
+            ("shape", "portal", "note", "text"),
             ("fog_hide", "fog_erase", "fog_polygon", "fog_select"),
         )
         icons = {
@@ -278,6 +283,7 @@ class MapToolbars(QObject):
             "shape": "shape_circle",
             "portal": "portal",
             "note": "card_note",
+            "text": "map_text",
             "fog_hide": "brush",
             "fog_erase": "eraser",
             "fog_polygon": "fog_polygon",
