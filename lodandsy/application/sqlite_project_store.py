@@ -24,7 +24,7 @@ from lodandsy.application.economy_codec import (
 )
 from lodandsy.application.fog_geometry import decode_fog
 from lodandsy.application.table_column_codec import decode_column, encode_settings
-from lodandsy.domain.card import Card, validate_card_id
+from lodandsy.domain.card import CREATURE_SIZE_CARD_VERSION, Card, validate_card_id
 from lodandsy.domain.card_collection import CardCollection
 from lodandsy.domain.currency import CurrencySystem
 from lodandsy.domain.document_payloads import project_entities
@@ -53,7 +53,7 @@ MAX_BACKUP_BYTES = 4 * 1024**3
 TEMP_DB_STAGE = "Создание временной SQLite"
 ARCHIVE_STAGE = "Создание резервного архива"
 RESTORE_STAGE = "Восстановление резервной копии"
-VERIFY_STAGE = "Пробное восстановление Map10"
+VERIFY_STAGE = "Пробное восстановление перед обновлением формата"
 TRANSFORM_MAP_VERSION = 10
 ANNOTATION_MAP_VERSION = 11
 TEXT_MAP_VERSION = 12
@@ -964,14 +964,24 @@ class SQLiteProjectStore:
             }
             old_versions = previous.map_versions
             previous_max = max(old_versions.values(), default=9)
-            upgrade_version = max(
+            map_upgrade = max(
                 (version for key, version in versions.items()
                  if current > 0 and version >= TRANSFORM_MAP_VERSION
                  and version > old_versions.get(key, previous_max)),
                 default=0,
             )
-            if upgrade_version:
-                self._backup_before_map_upgrade(previous, upgrade_version)
+            card_upgrade = current > 0 and any(
+                collection.payload(key).version == CREATURE_SIZE_CARD_VERSION
+                and getattr(previous.payloads.get(key), "version", None)
+                != CREATURE_SIZE_CARD_VERSION
+                for key in changed["card"]
+            )
+            upgrades = "-".join(filter(None, (
+                f"Card{CREATURE_SIZE_CARD_VERSION}" if card_upgrade else "",
+                f"Map{map_upgrade}" if map_upgrade else "",
+            )))
+            if upgrades:
+                self._backup_before_payload_upgrade(previous, upgrades)
 
             prior_assets = {asset.id: asset for asset in previous.snapshot.assets}
             for asset in snapshot.assets:
@@ -981,15 +991,16 @@ class SQLiteProjectStore:
             self._write_delta(
                 connection, previous, snapshot, removed, changed, versions, _rewrite_all,
             )
-            if upgrade_version:
-                written, _ = self._load_modules(connection)
-                if (
-                    {document.id: document for document in written}
-                    != {document.id: document for document in snapshot.maps}
-                    or connection.execute("PRAGMA quick_check").fetchone() != ("ok",)
-                    or connection.execute("PRAGMA foreign_key_check").fetchone() is not None
+            next_revision = StoredRevision.verified(
+                snapshot, versions, collection,
+                acknowledged_base=current if expected_revision is None else expected_revision,
+            )
+            if upgrades:
+                written, written_versions, _ = self._decode_snapshot(connection, self.project_id)
+                if not next_revision.matches(
+                    replace(written, revision=snapshot.revision), written_versions,
                 ):
-                    raise ProjectError(f"Проверка перехода на Map{upgrade_version} не пройдена")
+                    raise ProjectError(f"Проверка перехода на {upgrades} не пройдена")
             updated = connection.execute(
                 "UPDATE metadata SET revision=? WHERE project_id=? AND revision=?",
                 (snapshot.revision, self.project_id, current),
@@ -997,10 +1008,7 @@ class SQLiteProjectStore:
             if updated.rowcount != 1:
                 raise ProjectError("Project revision changed during save")
             self._check_identity()
-            self._pending = StoredRevision.verified(
-                snapshot, versions, collection,
-                acknowledged_base=current if expected_revision is None else expected_revision,
-            )
+            self._pending = next_revision
             connection.commit()
             self._stored, self._pending = self._pending, None
 
@@ -1094,15 +1102,14 @@ class SQLiteProjectStore:
                 ),
             )
 
-    def _backup_before_map_upgrade(self, previous, version):
-        archive = self.root.parent / f"LODANDSY-before-Map{version}-{uuid4().hex[:12]}.lodbackup"
-        verify_stage = VERIFY_STAGE if version == 10 else f"Пробное восстановление Map{version}"
+    def _backup_before_payload_upgrade(self, previous, versions):
+        archive = self.root.parent / f"LODANDSY-before-{versions}-{uuid4().hex[:12]}.lodbackup"
         temporary_root = Path(tempfile.gettempdir()).resolve()
         size = self.backup(archive, verification_root=temporary_root)
         with ExitStack() as staging:
-            with _disk_stage(temporary_root, verify_stage, size):
+            with _disk_stage(temporary_root, VERIFY_STAGE, size):
                 temporary = staging.enter_context(tempfile.TemporaryDirectory(
-                    prefix=f"lodandsy-verify-map{version}-", dir=temporary_root,
+                    prefix=f"lodandsy-verify-{versions.lower()}-", dir=temporary_root,
                 ))
             target = Path(temporary) / "world"
             restored, verified = self.restore_with_snapshot(archive, target, verification=True)
@@ -1110,7 +1117,7 @@ class SQLiteProjectStore:
                 if restored.project_id != self.project_id or not previous.matches(
                     verified.snapshot, verified.map_versions,
                 ):
-                    raise ProjectError(f"Не прошла проверка резервной копии перед Map{version}")
+                    raise ProjectError(f"Не прошла проверка резервной копии перед {versions}")
 
     @project_operation
     def import_asset(

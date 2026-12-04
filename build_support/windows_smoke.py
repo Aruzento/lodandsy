@@ -502,6 +502,14 @@ def main():
             controller.maps._editor_place(document.id, layer.id, object_card.id, 300, 300)
             decor = controller.maps_service.get_map(document.id).objects[-1]
             assert decor.width == 128 and abs(decor.height - 128 * 800 / 1200) < 1e-6
+            image_key = map_editor.view._objects[decor.id].image_key
+            wait(
+                app,
+                lambda: (
+                    (image := controller.media.scene_images.image(*image_key)) is not None
+                    and not image.isNull()
+                ),
+            )
             editor_transform_smoke(app, controller, map_editor, map_widget, document.id, decor)
             controller.cards_service.update_card_fields(
                 object_card.id, {"title": "Объект переименован"}
@@ -595,7 +603,8 @@ def main():
                 app,
                 lambda: (
                     (image := overlay.provider(overlay.root, overlay.path)) is not None
-                    and not image.isNull()
+                    # The token image remains available during the portrait's upgrade.
+                    and image.width() == 1024
                 ),
             )
             original = overlay.provider(overlay.root, overlay.path)
@@ -634,6 +643,15 @@ def main():
             controller.maps.close_presentation(document.id)
             assert project.save_current()
             assert list(project.store.root.parent.glob("LODANDSY-before-Map12-*.lodbackup"))
+            controller.cards_service.update_card_fields(b.id, {"creature_size": "tiny"})
+            other_view = controller.maps.open_map(other_map.id).widget().view
+            wait(app, lambda: other_view._background is not None, timeout=120)
+            assert other_view._tokens[0].boundingRect().width() == other_view.grid.cell_size / 2
+            assert map_widget.view._tokens[1].boundingRect().width() == 100
+            assert controller.cards_service.get_actor(player_ref).value("hp_current") == 65
+            controller.window_manager.close_window(f"map:{other_map.id}")
+            assert project.save_current()
+            assert list(project.store.root.parent.glob("LODANDSY-before-Card9-*.lodbackup"))
             expected = project.store.load()
             print("Smoke: snapshot saved", flush=True)
             project._save_ui_state()
@@ -648,6 +666,7 @@ def main():
             print("Smoke: open restored project", flush=True)
             project.open_project(root / "Восстановлено")
             assert controller.tables_service.get_table(inventory.target_id).wallet == map_wallet
+            assert controller.cards.get(b.id).value("creature_size") == "tiny"
             restored_map = controller.maps.open_map(document.id).widget()
             wait(app, lambda: restored_map.view._background is not None, timeout=120)
             print("Smoke: reopen source project", flush=True)
@@ -666,6 +685,7 @@ def main():
                 "map_editor_canvas_transform_and_duplicate": True,
                 "map11_hidden_tokens_and_gm_notes": True,
                 "map12_gm_text_and_verified_backup": True,
+                "card9_creature_size_and_verified_backup": True,
                 "map_note_owns_distinct_child_document_and_inventory_wallet": True,
                 "player_presentation_shared_tiles_vector_fog": True,
                 "passed": True,
@@ -680,6 +700,7 @@ def main():
                 "layout_reopen": True,
                 "card_placements_cascade_atomically": True,
                 "layers_raster_objects": True,
+                "map_canvas_images_resolved_asynchronously": True,
                 "canonical_card_fields": True,
                 "actors_player_npc_copy_inventory": True,
                 "project_formula_editor_and_overrides": True,

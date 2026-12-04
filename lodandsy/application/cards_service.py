@@ -13,6 +13,7 @@ from lodandsy.domain.card_schema import (
     ACTOR_TYPES,
     CARD_TYPES,
     FIELD_DEFINITIONS,
+    TOKEN_SIZE_FIELDS,
     field_definition,
     permitted_fields,
 )
@@ -615,6 +616,12 @@ class CardsService(QObject):
             sections=after.sections,
             portrait=after.portrait,
             values=after.values,
+        )
+
+    def clear_card_token_size(self, card):
+        return self.update_values(
+            card.id, dict.fromkeys(TOKEN_SIZE_FIELDS),
+            expected_values={key: card.value(key) for key in TOKEN_SIZE_FIELDS},
         )
 
     def _update_card(self, card_id: str, **changes: object) -> Card:

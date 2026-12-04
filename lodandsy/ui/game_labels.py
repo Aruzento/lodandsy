@@ -129,6 +129,11 @@ def field_label(key):
 
 
 def choice_label(key, value):
+    if key == "creature_size":
+        return {
+            "tiny": "Крошечный", "small": "Маленький", "medium": "Средний",
+            "large": "Большой", "huge": "Огромный", "gargantuan": "Громадный",
+        }[value]
     if key.endswith("_proficiency"):
         return {0: "Нет владения", 1: "Владение", 2: "Компетентность"}.get(value, str(value))
     if key == "perception_advantage":

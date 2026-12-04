@@ -107,10 +107,12 @@ class TokenPresentation:
     missing: bool = False
     summary: str = ""
     crop: tuple = (0.0, 0.0, 1.0, 1.0)
+    card_size_override: bool = False
+    placement_size_override: bool = False
 
 
-def resolve_token(token, card):
-    from lodandsy.domain.card_schema import CARD_TYPES
+def resolve_token(token, card, *, feet_per_cell=None):
+    from lodandsy.domain.card_schema import CARD_TYPES, CREATURE_SIZE_FEET, TOKEN_SIZE_FIELDS
 
     if card is None:
         return TokenPresentation(
@@ -122,12 +124,30 @@ def resolve_token(token, card):
             True,
         )
     portrait = card.portrait.asset_id if card.portrait else None
+    definition = CARD_TYPES[card.card_type]
+    has_category = "creature_size" in definition.fields
+    if has_category:
+        values = dict(card.values)
+        manual_w, manual_h = (values.get(key) for key in TOKEN_SIZE_FIELDS)
+    else:
+        manual_w, manual_h = (card.value(key) for key in TOKEN_SIZE_FIELDS)
+    card_override = has_category and (manual_w is not None or manual_h is not None)
+    placement_override = has_category and (token.cells_w is not None or token.cells_h is not None)
+    if has_category and not (card_override or placement_override):
+        size = CREATURE_SIZE_FEET[card.value("creature_size")] / (
+            5 if feet_per_cell is None else feet_per_cell
+        )
+        cells_w = cells_h = size
+    else:
+        # A legacy partial override used one cell on the unspecified axis.
+        cells_w = token.cells_w or manual_w or 1
+        cells_h = token.cells_h or manual_h or 1
     return TokenPresentation(
         token.label_override if token.label_override is not None else card.title,
         token.image_override or card.value("token_image") or portrait,
-        token.kind_override or card.value("token_kind") or CARD_TYPES[card.card_type].token_kind,
-        token.cells_w or card.value("token_cells_w") or 1,
-        token.cells_h or card.value("token_cells_h") or 1,
+        token.kind_override or card.value("token_kind") or definition.token_kind,
+        cells_w,
+        cells_h,
         False,
         " · ".join(
             filter(
@@ -145,6 +165,8 @@ def resolve_token(token, card):
         card.portrait.crop
         if card.portrait and not token.image_override and not card.value("token_image")
         else (0.0, 0.0, 1.0, 1.0),
+        card_override,
+        placement_override,
     )
 
 

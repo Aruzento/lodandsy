@@ -8,9 +8,15 @@ from PySide6.QtWidgets import QToolButton, QWidget
 class MapPortrait(QWidget):
     dismissed = Signal()
 
-    def __init__(self, view, root, path, provider):
+    def __init__(self, view, root, path, scene_images):
         super().__init__(view.viewport())
-        self.view, self.root, self.path, self.provider = view, root, path, provider
+        self.view, self.root, self.path = view, root, path
+        self.provider = scene_images.image
+        self._images = scene_images
+        self._owner = owner = object()
+        self._key = (root, path, False)
+        scene_images.changed.connect(self._image_changed)
+        self.destroyed.connect(lambda: scene_images.demand(owner, {}))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.close_button = QToolButton(self)
@@ -23,9 +29,17 @@ class MapPortrait(QWidget):
         self.show()
         self.raise_()
 
-    def image_ready(self, root, name):
-        if root == self.root and name == self.path:
+    def _image_changed(self, key):
+        if key == self._key:
             self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._images.demand(self._owner, {self._key: 1024})
+
+    def hideEvent(self, event):
+        self._images.demand(self._owner, {})
+        super().hideEvent(event)
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Resize:

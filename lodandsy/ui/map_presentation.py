@@ -25,9 +25,6 @@ class MapPresentation(QWidget):
         self.view.exit_fullscreen_requested.connect(self.showNormal)
         QGuiApplication.instance().screenRemoved.connect(self._screen_removed)
 
-    def image_ready(self, *_args):
-        self.view.viewport().update()
-
     def toggle_fullscreen(self):
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
@@ -44,5 +41,6 @@ class MapPresentation(QWidget):
 
     def closeEvent(self, event):
         self.view._display_ready = False
+        self.view.close_scene_images()
         self.closed.emit()
         super().closeEvent(event)

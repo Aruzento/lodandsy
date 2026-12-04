@@ -8,9 +8,10 @@ from PySide6.QtGui import QIcon, QPixmap
 
 
 class ObjectLibraryModel(QAbstractListModel):
-    def __init__(self, queries, image_size, image_provider, parent=None):
+    def __init__(self, queries, image_size, image_provider, image_path, parent=None):
         super().__init__(parent)
         self.queries, self.image_size, self.image_provider = queries, image_size, image_provider
+        self.image_path = image_path
         self.ids, self.text = (), ""
         self._icons = OrderedDict()
         queries.changed.connect(self._changed)
@@ -82,9 +83,9 @@ class ObjectLibraryModel(QAbstractListModel):
                     index = self.index(self.ids.index(key))
                     self.dataChanged.emit(index, index)
 
-    def images_changed(self):
-        self.filter()
-        if self.ids:
-            self.dataChanged.emit(
-                self.index(0), self.index(len(self.ids) - 1), [Qt.ItemDataRole.DecorationRole]
-            )
+    def image_ready(self, name):
+        for row, key in enumerate(self.ids):
+            info = self.queries.info(key)
+            if info is not None and self.image_path(info.image_id) == name:
+                index = self.index(row)
+                self.dataChanged.emit(index, index, [Qt.ItemDataRole.DecorationRole])

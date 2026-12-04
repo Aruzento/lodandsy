@@ -1,6 +1,6 @@
 import math
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QGraphicsItem,
@@ -94,6 +94,7 @@ class MapView(QGraphicsView):
         if role not in {"viewer", "editor", "player"}:
             raise ValueError("Unsupported map view role")
         self.role = role
+        self.scene_images = None
         self._background = None
         self._display_ready = False
         self._model_ready = False
@@ -309,7 +310,68 @@ class MapView(QGraphicsView):
             return True
         return super().viewportEvent(event)
 
+    def bind_scene_images(self, pool):
+        self.scene_images = pool
+        self._image_owner = owner = object()
+        self._image_items = {}
+        self._image_timer = QTimer(self)
+        self._image_timer.setSingleShot(True)
+        self._image_timer.timeout.connect(self._collect_scene_images)
+        self.scene().changed.connect(self._schedule_scene_images)
+        pool.changed.connect(self._scene_image_changed)
+        self.destroyed.connect(lambda: pool.demand(owner, {}))
+
+    def _schedule_scene_images(self, *_):
+        if getattr(self, "_image_owner", None) is not None and not self._image_timer.isActive():
+            self._image_timer.start(0)
+
+    def _collect_scene_images(self):
+        requests, items = {}, {}
+        if self.isVisible() and self._background is not None and (
+            self.role != "player" or self._display_ready
+        ):
+            exposed = self.mapToScene(self.viewport().rect()).boundingRect()
+            if self.role == "player":
+                exposed = exposed.intersected(self._source_rect)
+            zoom = abs(self.transform().m11()) * self.devicePixelRatioF()
+            visible_items = self.scene().items(
+                exposed, Qt.ItemSelectionMode.IntersectsItemBoundingRect,
+            )
+            for item in visible_items:
+                if isinstance(item, (TokenItem, RasterObjectItem)) and (key := item.image_key):
+                    rect = item.boundingRect()
+                    crop = min(item.presentation.crop[2:]) if isinstance(item, TokenItem) else 1
+                    pixels = max(rect.width(), rect.height()) * zoom / crop
+                    requests[key] = max(pixels, requests.get(key, 0))
+                    items.setdefault(key, []).append(item)
+        self._image_items = items
+        self.scene_images.demand(self._image_owner, requests)
+
+    def _scene_image_changed(self, key):
+        for item in self._image_items.get(key, ()):
+            if item.scene() is self.scene() and item.image_key == key:
+                item.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._schedule_scene_images()
+
+    def _release_scene_images(self):
+        if getattr(self, "_image_owner", None) is not None:
+            self._image_timer.stop()
+            self._image_items.clear()
+            self.scene_images.demand(self._image_owner, {})
+
+    def close_scene_images(self):
+        self._release_scene_images()
+        self._image_owner = None
+
+    def hideEvent(self, event):
+        self._release_scene_images()
+        super().hideEvent(event)
+
     def _publish_camera(self):
+        self._schedule_scene_images()
         if getattr(self, "role", None) == "viewer" and self._background is not None:
             self.camera_changed.emit(self.mapToScene(self.viewport().rect()).boundingRect())
 
@@ -320,6 +382,7 @@ class MapView(QGraphicsView):
         self.setSceneRect(rect)
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
         self._display_ready = self._background is not None and self._model_ready
+        self._schedule_scene_images()
         self.viewport().update()
 
     def scrollContentsBy(self, dx, dy):
@@ -395,7 +458,7 @@ class MapView(QGraphicsView):
                 card = card_resolver(token.card_id)
             except ValueError:
                 card = None
-            presentation = resolve_token(token, card)
+            presentation = resolve_token(token, card, feet_per_cell=document.grid.feet_per_cell)
             inventory = None
             if self.role != "player" and token.actor_id and participant_resolver:
                 from dataclasses import replace
@@ -450,6 +513,7 @@ class MapView(QGraphicsView):
 
         self._model_ready = True
         self.model_changed.emit()
+        self._schedule_scene_images()
         if self.role == "player":
             self.follow_camera(self._source_rect)
         if self.role != "player":
@@ -757,10 +821,6 @@ class MapWidget(QWidget):
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
                 button.setAccessibleName("Отменить" if name == "undo" else "Повторить")
                 bar.addWidget(button)
-
-    def image_ready(self, root, _name):
-        if root == self.project_root:
-            self.view.viewport().update()
 
     def camera_state(self):
         if self.pending_camera is not None:

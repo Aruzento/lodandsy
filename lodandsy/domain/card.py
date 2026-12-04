@@ -103,6 +103,13 @@ def initial_sections(card_type):
     )
 
 
+CREATURE_SIZE_CARD_VERSION = 9
+
+
+def card_payload_version(fields):
+    return CREATURE_SIZE_CARD_VERSION if any(key == "creature_size" for key, _ in fields) else 8
+
+
 @dataclass(frozen=True, slots=True)
 class CardPayload:
     sections: tuple
@@ -172,6 +179,7 @@ class CardPayload:
                 raise ValueError("Invalid token kind")
             keys.add(key)
         object.__setattr__(self, "values", tuple(sorted(self.values)))
+        object.__setattr__(self, "version", card_payload_version(self.values))
 
 
 @dataclass(frozen=True, slots=True, init=False)

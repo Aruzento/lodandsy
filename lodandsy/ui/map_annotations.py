@@ -2,10 +2,11 @@ import math
 from html import escape
 
 from PySide6.QtCore import QEvent, QLineF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QGraphicsItem, QMenu
 from shiboken6 import isValid
 
+from lodandsy.application.media_service import grayscale_image
 from lodandsy.ui.icons import icon
 
 
@@ -74,8 +75,6 @@ class TokenItem(QGraphicsItem):
         self.object_card = False
         self.has_inventory = False
         self.transform_preview = None
-        self._muted_image = None
-        self._muted_key = None
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, view.role != "player")
         self.set_value(token, presentation, root, asset_path, provider)
 
@@ -102,7 +101,10 @@ class TokenItem(QGraphicsItem):
                 ("подпись", token.label_override),
                 ("изображение", token.image_override),
                 ("вид", token.kind_override),
-                ("размер", token.cells_w or token.cells_h),
+                ("ручной размер размещения" if presentation.placement_size_override else "размер",
+                 token.cells_w or token.cells_h),
+                ("ручной размер базовой карточки",
+                 True if presentation.card_size_override else None),
             ]
             if value is not None
         ]
@@ -166,6 +168,12 @@ class TokenItem(QGraphicsItem):
         size = min(rect.width(), rect.height())
         return QRectF(-size / 2, -size / 2, size, size)
 
+    @property
+    def image_key(self):
+        if self.asset_path and self.root and not (self.token.hidden and self.view.role == "player"):
+            return self.root, self.asset_path, self.token.hidden or self.token.dead
+        return None
+
     def paint(self, painter, option, widget=None):
         if self.token.hidden and self.view.role == "player":
             return
@@ -177,10 +185,13 @@ class TokenItem(QGraphicsItem):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if character:
             painter.setClipPath(self.shape())
-        image = self.provider(self.root, self.asset_path) if self.asset_path else None
-        if image is not None and not image.isNull():
-            if self.token.hidden or self.token.dead:
+        if self.view.scene_images is not None:
+            image = self.view.scene_images.image(*self.image_key) if self.image_key else None
+        else:
+            image = self.provider(self.root, self.asset_path) if self.asset_path else None
+            if image is not None and not image.isNull() and (self.token.hidden or self.token.dead):
                 image = self._grayscale(image)
+        if image is not None and not image.isNull():
             x, y, w, h = self.presentation.crop
             source = QRectF(
                 x * image.width(), y * image.height(), w * image.width(), h * image.height()
@@ -217,19 +228,7 @@ class TokenItem(QGraphicsItem):
         else:
             painter.drawRect(rect)
 
-    def _grayscale(self, image):
-        key = image.cacheKey()
-        if key != self._muted_key:
-            gray = image.convertToFormat(QImage.Format.Format_Grayscale8).convertToFormat(
-                QImage.Format.Format_ARGB32_Premultiplied
-            )
-            if image.hasAlphaChannel():
-                painter = QPainter(gray)
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-                painter.drawImage(0, 0, image)
-                painter.end()
-            self._muted_image, self._muted_key = gray, key
-        return self._muted_image
+    _grayscale = staticmethod(grayscale_image)
 
     def _paint_status(self, painter, rect):
         if not (self.token.hidden or self.token.dead):
@@ -311,12 +310,18 @@ class TokenItem(QGraphicsItem):
             ("Открыть инвентарь", "inventory"),
             ("Копировать токен", "copy"),
             ("Показать картинку", "portrait"),
+            ("Сбросить размер размещения", "reset_placement_size"),
+            ("Сбросить размер базовой карточки…", "reset_card_size"),
             ("Показать токен" if self.token.hidden else "Скрыть токен",
              "show" if self.token.hidden else "hide"),
             ("Оживить" if self.token.dead else "Убить", "revive" if self.token.dead else "kill"),
             ("Удалить токен", "delete"),
         ]:
             if name in {"kill", "revive"} and self.token.actor_id is None:
+                continue
+            if name == "reset_placement_size" and not self.presentation.placement_size_override:
+                continue
+            if name == "reset_card_size" and not self.presentation.card_size_override:
                 continue
             action = menu.addAction(label)
             action.setData(name)
@@ -325,6 +330,8 @@ class TokenItem(QGraphicsItem):
                 action.setEnabled(self.has_inventory)
             elif name == "portrait":
                 action.setEnabled(not self.token.hidden)
+            elif name == "reset_placement_size":
+                action.setToolTip("Использовать размер базовой карточки для этого размещения")
             elif name in {"hide", "show"}:
                 action.setIcon(icon("eye_off" if name == "hide" else "eye"))
             elif name in {"kill", "revive"}:
@@ -339,6 +346,7 @@ class TokenItem(QGraphicsItem):
 class RasterObjectItem(QGraphicsItem):
     def __init__(self, value, layer, view, path, root, provider):
         super().__init__()
+        self.view = view
         self.transform_preview = None
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, view.role == "editor")
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
@@ -369,8 +377,15 @@ class RasterObjectItem(QGraphicsItem):
         value = self.transform_preview or self.value
         return QRectF(0, 0, value.width, value.height)
 
+    @property
+    def image_key(self):
+        return (self.root, self.path, False) if self.root and self.path else None
+
     def paint(self, painter, option, widget=None):
-        image = self.provider(self.root, self.path) if self.path else None
+        if self.view.scene_images is not None:
+            image = self.view.scene_images.image(*self.image_key) if self.image_key else None
+        else:
+            image = self.provider(self.root, self.path) if self.path else None
         rect = self.boundingRect()
         if image is not None and not image.isNull():
             painter.drawImage(rect, image)

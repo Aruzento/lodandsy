@@ -72,6 +72,11 @@ payload отклоняется при проверке перед активац
 [Контракт Map11](041-map11-token-states-and-notes.md)
 [Ручная приёмка v0.02](../validation/v002-owner-acceptance.md)
 
+Кандидат ARU-102 читает Card8 и пишет Card9 для карточек с явно сохранённой
+категорией размера. SQLite17 сохраняется. Переход существующих данных
+использует пробно восстановленную резервную копию.
+[Контракт Card9](043-card9-creature-size.md)
+
 ## Architecture & Stability S2
 
 27.11.2026, ARU-44, ARU-51, ARU-52, ARU-53, ARU-54.

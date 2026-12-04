@@ -439,9 +439,12 @@ class AppController:
         return self.card_views.follow_link(url, editor)
 
     def set_project_root(self, root):
+        previous = self.resources.root
         self.resources.root = root
         self.media.invalidate()
         self.card_views.set_project_root(root)
+        if root != previous:
+            self.maps.project_root_changed()
 
     def _table_window_title(self, document):
         owner = self.actions.inventory_owner(document.id)

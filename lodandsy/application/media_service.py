@@ -6,51 +6,62 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QEventLoop, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QImage, QImageIOHandler, QImageReader
+from PySide6.QtCore import QEventLoop, QObject, Qt, Signal
+from PySide6.QtGui import QImage, QImageIOHandler, QImageReader, QPainter
 
 from lodandsy.application.resource_paths import resolve_asset_image
+from lodandsy.application.scene_images import SceneImages, image_size_at_edge, scaled_image
 
 MAX_PIXELS = 32_000_000
 MAX_BYTES = 64 * 1024**2
 THUMB_EDGE = 1024
 
 
-def read_card_image(path: Path) -> QImage:
+def read_card_image(path: Path, edge=THUMB_EDGE) -> QImage:
     if path.stat().st_size > MAX_BYTES:
         raise ValueError("Изображение превышает 64 MiB")
     reader = QImageReader(str(path))
     try:
-        return _decode_card_image(reader)
+        return _decode_card_image(reader, edge)
     finally:
         if reader.device() is not None:
             reader.device().close()
 
 
-def _decode_card_image(reader):
+def _decode_card_image(reader, edge):
     if bytes(reader.format()).lower() not in {b"png", b"jpeg", b"webp", b"bmp", b"gif"}:
         raise ValueError("Поддерживаются PNG, JPEG, WebP, BMP и GIF")
     size = reader.size()
     if not size.isValid() or size.width() * size.height() > MAX_PIXELS:
         raise ValueError("Изображение должно содержать не более 32 миллионов пикселей")
     reader.setAutoTransform(True)
-    if max(size.width(), size.height()) > THUMB_EDGE:
-        reader.setScaledSize(
-            size.scaled(QSize(THUMB_EDGE, THUMB_EDGE), Qt.AspectRatioMode.KeepAspectRatio)
-        )
+    if max(size.width(), size.height()) > edge:
+        reader.setScaledSize(image_size_at_edge(size, edge))
     image = reader.read()
     if image.isNull():
         raise ValueError("Повреждённое изображение: " + reader.errorString())
-    return (
-        image.scaled(
-            THUMB_EDGE,
-            THUMB_EDGE,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        if max(image.width(), image.height()) > THUMB_EDGE
-        else image
+    return scaled_image(image, edge)
+
+
+def grayscale_image(image):
+    gray = image.convertToFormat(QImage.Format.Format_Grayscale8).convertToFormat(
+        QImage.Format.Format_ARGB32_Premultiplied,
     )
+    if image.hasAlphaChannel():
+        painter = QPainter(gray)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        painter.drawImage(0, 0, image)
+        painter.end()
+    return gray
+
+
+def read_scene_image(root, name, muted, edge):
+    path = resolve_asset_image(root, name)
+    if path is None:
+        return QImage()
+    image = read_card_image(path, edge)
+    return (grayscale_image(image) if muted else
+            image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied))
 
 
 class MediaService(QObject):
@@ -71,6 +82,7 @@ class MediaService(QObject):
         self._generation = 0
         self._sizes = OrderedDict()
         self._result.connect(self._finish, Qt.ConnectionType.QueuedConnection)
+        self.scene_images = SceneImages(self._submit, read_scene_image, self, root=resources.root)
 
     def _submit(self, operation, callback):
         future = self._executor.submit(operation)
@@ -91,8 +103,8 @@ class MediaService(QObject):
         callback, value, error = result
         callback(value, error)
 
-    def preview(self, root, name):
-        lookup = (root, name)
+    def preview(self, root, name, *, edge=THUMB_EDGE):
+        lookup = (root, name, edge)
         key = None
         path = resolve_asset_image(root, name)
         if path is None:
@@ -102,7 +114,7 @@ class MediaService(QObject):
             stat = path.stat()
         except OSError:
             return QImage()
-        key = (str(path), stat.st_mtime_ns, stat.st_size)
+        key = (str(path), stat.st_mtime_ns, stat.st_size, edge)
         self._remember_lookup(lookup, key)
         if key in self._cache:
             self._cache.move_to_end(key)
@@ -126,7 +138,7 @@ class MediaService(QObject):
                 self._cache.popitem(last=False)
             self.ready.emit(root, name)
 
-        self._submit(lambda: read_card_image(path), complete)
+        self._submit(lambda: read_card_image(path, edge), complete)
         return None
 
     def invalidate(self):
@@ -134,6 +146,7 @@ class MediaService(QObject):
         self._cache.clear()
         self._lookup.clear()
         self._sizes.clear()
+        self.scene_images.invalidate(self.resources.root)
 
     def image_size(self, root, name):
         path = resolve_asset_image(root, name)
@@ -142,7 +155,8 @@ class MediaService(QObject):
         try:
             stat = path.stat()
             key = (str(path), stat.st_mtime_ns, stat.st_size)
-            if key in self._cache and self._cache[key].isNull():
+            preview_key = (*key, THUMB_EDGE)
+            if preview_key in self._cache and self._cache[preview_key].isNull():
                 return None
             if key in self._sizes:
                 self._sizes.move_to_end(key)
@@ -172,9 +186,8 @@ class MediaService(QObject):
         while len(self._lookup) > 128:
             self._lookup.popitem(last=False)
 
-    def cached_preview(self, root, name):
-        """Tokens can share an immutable asset thousands of times in one scene frame."""
-        stamp, key = self._lookup.get((root, name), (0, None))
+    def cached_preview(self, root, name, *, edge=THUMB_EDGE):
+        stamp, key = self._lookup.get((root, name, edge), (0, None))
         if time.monotonic() - stamp < 0.25:
             if key is None:
                 return QImage()
@@ -183,7 +196,7 @@ class MediaService(QObject):
                 return self._cache[key]
             if key in self._pending:
                 return None
-        return self.preview(root, name)
+        return self.preview(root, name, edge=edge)
 
     def import_image(self, source, publish):
         """Shared immutable resource path for Card images and graphical map tokens."""
@@ -258,4 +271,5 @@ class MediaService(QObject):
 
     def shutdown(self):
         self.wait_import()
+        self.scene_images.shutdown()
         self._executor.shutdown(wait=True)

@@ -11,6 +11,15 @@ from lodandsy.domain.modifiers import Modifier
 from lodandsy.domain.module_values import validate_id
 
 ACTOR_TYPES = frozenset({"character", "creature", "object"})
+CREATURE_SIZE_FEET = {
+    "tiny": 2.5,
+    "small": 5,
+    "medium": 5,
+    "large": 10,
+    "huge": 15,
+    "gargantuan": 20,
+}
+TOKEN_SIZE_FIELDS = ("token_cells_w", "token_cells_h")
 ABILITIES = ("strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma")
 SKILLS = {
     "athletics": "strength",
@@ -123,6 +132,10 @@ _FIELDS = (
     FieldDefinition("race", "Раса", "text", "character"),
     FieldDefinition("class_or_role", "Класс / роль", "text", "character"),
     FieldDefinition("subclass", "Архетип", "text", "character"),
+    FieldDefinition(
+        "creature_size", "Размер", "text", "creature_size",
+        default="medium", nullable=False, choices=tuple(CREATURE_SIZE_FEET),
+    ),
     *(
         FieldDefinition(key, label, "number", "character", minimum=0)
         for key, label in [("ac", "AC"), ("speed", "Скорость")]
@@ -338,7 +351,7 @@ CARD_TYPES = {
         CardTypeDefinition(
             "character",
             "Персонаж",
-            ("race", "class_or_role", "hp_max", "ac", "speed"),
+            ("race", "class_or_role", "creature_size", "hp_max", "ac", "speed"),
             "character",
             (
                 ("Описание", "rich_text", "description"),
@@ -369,7 +382,7 @@ CARD_TYPES = {
         CardTypeDefinition(
             "creature",
             "Существо",
-            ("race", "class_or_role", "hp_max", "ac", "speed"),
+            ("race", "class_or_role", "creature_size", "hp_max", "ac", "speed"),
             "character",
             (
                 ("Описание", "rich_text", "description"),
@@ -434,8 +447,7 @@ def permitted_fields(card_type, scope="card"):
         "related_entity",
         "token_image",
         "token_kind",
-        "token_cells_w",
-        "token_cells_h",
+        *TOKEN_SIZE_FIELDS,
         *CARD_TYPES[card_type].fields,
     }
     if card_type in ACTOR_TYPES:
@@ -519,6 +531,8 @@ def parse_field(key, text):
 
 def available_fields(card):
     permitted = permitted_fields(card.card_type) - {"title", "description", "summary", "aliases"}
+    if "creature_size" in permitted:
+        permitted -= set(TOKEN_SIZE_FIELDS)
     present = dict(card.values)
     return tuple(
         f for f in FIELD_DEFINITIONS.values() if f.key in permitted and f.key not in present

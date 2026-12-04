@@ -3,7 +3,13 @@ from dataclasses import asdict, replace
 
 from lodandsy.application.rich_html import validate_html
 from lodandsy.domain.actor_state import ActorState
-from lodandsy.domain.card import Card, CardSection, Portrait
+from lodandsy.domain.card import (
+    CREATURE_SIZE_CARD_VERSION,
+    Card,
+    CardSection,
+    Portrait,
+    card_payload_version,
+)
 from lodandsy.domain.card_schema import field_definition
 from lodandsy.domain.currency import CoinAmount
 from lodandsy.domain.modifiers import Modifier
@@ -15,7 +21,7 @@ def encode_card(card):
     for section in card.sections:
         if section.kind == "rich_text":
             validate_html(section.content)
-    return 8, json.dumps(
+    return card_payload_version(card.values), json.dumps(
         dict(
             card_type=card.card_type,
             fields={
@@ -78,7 +84,7 @@ def _unique_pairs(pairs):
 
 
 def decode_card(title, key, parent, version, source, *, actors=(), default_actor_id=None):
-    if type(version) is not int or version != 8:
+    if type(version) is not int or version not in {8, CREATURE_SIZE_CARD_VERSION}:
         raise ValueError(f"Unsupported Card payload version: {version}")
     if not isinstance(source, str) or len(source.encode("utf-8")) > 5 * 2**20:
         raise ValueError("Card payload exceeds budget")
@@ -90,6 +96,8 @@ def decode_card(title, key, parent, version, source, *, actors=(), default_actor
         raise ValueError("Unsupported Card payload fields")
     if not isinstance(data["sections"], list) or not isinstance(data["fields"], dict):
         raise ValueError("Invalid Card sections/fields")
+    if version != card_payload_version(data["fields"].items()):
+        raise ValueError("Категория размера не соответствует версии карточки")
     expected = {"id", "title", "position", "kind", "content", "table_id", "purpose"}
     if any(not isinstance(s, dict) or s.keys() != expected for s in data["sections"]):
         raise ValueError("Unsupported section structure")

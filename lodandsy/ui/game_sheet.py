@@ -248,6 +248,8 @@ class GameSheet(QWidget):
         self.quick.setWordWrap(True)
         self.quick.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.flow.addWidget(self.quick)
+        if "creature_size" in allowed:
+            self._form(("creature_size",), self.flow)
         self.ability_grid = QGridLayout()
         self.ability_grid.setSpacing(8)
         self.ability_grid.setContentsMargins(0, 0, 0, 0)

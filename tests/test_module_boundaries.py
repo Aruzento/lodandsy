@@ -63,7 +63,7 @@ SHARED = (
     | modules(
         "application",
         "entity_session entity_queries field_edits edit_conflict background_tasks clipboard "
-        "resource_paths project_resources media_service project_history",
+        "resource_paths project_resources media_service scene_images project_history",
     )
     | modules(
         "ui",
@@ -160,10 +160,11 @@ def test_import_boundaries_and_acyclic_graph():
         if name.startswith("lodandsy.application.") and name not in INTEGRATION:
             if not name.endswith(("_controller", "_binding")):
                 assert not any(".ui." in target for target in dependencies(graph, name)), name
-    # The one cross-domain edge is constrained to the declared type catalogue symbol.
+    # Maps only reads the public Card type and token presentation catalogue.
     imports = module_imports(TYPE_CONTRACT[0], paths[TYPE_CONTRACT[0]])
     assert {name for name in imports if name.startswith(TYPE_CONTRACT[1] + ".")} == {
-        TYPE_CONTRACT[1] + ".CARD_TYPES"
+        TYPE_CONTRACT[1] + "." + symbol
+        for symbol in ("CARD_TYPES", "CREATURE_SIZE_FEET", "TOKEN_SIZE_FIELDS")
     }
     for obsolete in [
         "module_session.py",

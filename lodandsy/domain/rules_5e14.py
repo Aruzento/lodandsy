@@ -120,9 +120,14 @@ DEFAULT_FORMULAS = {
     "carrying_capacity": "strength * 15",
     "carried_weight": "inventory_weight",
 }
+FORMULA_FIELDS = {
+    key: definition
+    for key, definition in FIELD_DEFINITIONS.items()
+    if definition.scope == "card" and key != "creature_size"
+}
 INPUT_NAMES = frozenset(
-    {key for key, definition in FIELD_DEFINITIONS.items() if definition.scope == "card"}
-    | {"base_" + key for key, definition in FIELD_DEFINITIONS.items() if definition.scope == "card"}
+    FORMULA_FIELDS.keys()
+    | {"base_" + key for key in FORMULA_FIELDS}
     | {
         "is_character",
         "is_single_class",
@@ -178,8 +183,7 @@ def compile_rules(overrides):
             "number_list": "sequence",
             "modifier_list": "sequence",
         }.get(definition.data_type, "number")
-        for key, definition in FIELD_DEFINITIONS.items()
-        if definition.scope == "card"
+        for key, definition in FORMULA_FIELDS.items()
     }
     types.update({"base_" + key: value for key, value in tuple(types.items())})
     types.update({key: "number" for key in formulas})
@@ -266,11 +270,7 @@ def calculate(
     source_map = {}
     for source in sources:
         source_map.setdefault(source.modifier.target, []).append(source)
-    inputs = {
-        key: card.value(key)
-        for key, definition in FIELD_DEFINITIONS.items()
-        if definition.scope == "card"
-    }
+    inputs = {key: card.value(key) for key in FORMULA_FIELDS}
     inputs.update(
         armor_type=equipment.armor_type, armor_base=equipment.armor_base, shield=equipment.shield
     )

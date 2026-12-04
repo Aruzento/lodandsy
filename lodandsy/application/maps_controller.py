@@ -267,6 +267,7 @@ class MapsController(QObject):
                     self.queries,
                     self.asset_size,
                     self.asset_preview,
+                    self.asset_path,
                 )
                 if editor
                 else MapWidget(self.service.undo_stack(map_id))
@@ -275,8 +276,9 @@ class MapsController(QObject):
                 lambda kind, key, x, y: self._transient(map_id, kind, key, x, y, widget.view)
             )
             widget.project_root = self.resources.root
-            self.media.ready.connect(widget.image_ready)
+            widget.view.bind_scene_images(self.media.scene_images)
             if editor:
+                self.media.ready.connect(widget.image_ready)
                 widget.layer_action.connect(
                     lambda action: self._editor_layer_action(map_id, action)
                 )
@@ -398,6 +400,7 @@ class MapsController(QObject):
         window.closed.connect(
             lambda closed: self._remember_map_camera(map_id, closed.widget(), editor)
         )
+        window.closed.connect(lambda closed: closed.widget().view.close_scene_images())
         widget = window.widget()
         cancel = Event()
         self._decode_cancels.add(cancel)
@@ -469,11 +472,11 @@ class MapsController(QObject):
             viewer = self.open_map(map_id)
         document = self.service.get_map(map_id)
         presentation = MapPresentation(document.title)
+        presentation.view.bind_scene_images(self.media.scene_images)
         self.presentations[map_id] = presentation
         presentation.map_id = map_id
         presentation.closed.connect(self._close_portrait)
         presentation.closed.connect(lambda: self.presentations.pop(presentation.map_id, None))
-        self.media.ready.connect(presentation.image_ready)
         self._refresh_map(map_id)
         background = viewer.widget().view._background
         if background is not None:
@@ -552,10 +555,9 @@ class MapsController(QObject):
             targets.append(self.presentations[map_id].view)
         for target in targets:
             overlay = MapPortrait(
-                target, self.resources.root, asset.path, self.media.cached_preview
+                target, self.resources.root, asset.path, self.media.scene_images
             )
             overlay.dismissed.connect(self._close_portrait)
-            self.media.ready.connect(overlay.image_ready)
             self._portrait_views.append(overlay)
         self._portrait_views[0].setFocus()
 
@@ -740,6 +742,16 @@ class MapsController(QObject):
         if not any(self.windows.find_window(prefix + map_id) for prefix in ("map:", "map-editor:")):
             self._compiled_fog.pop(map_id, None)
 
+    def project_root_changed(self):
+        self._close_portrait()
+        map_ids = {
+            key.partition(":")[2] for key in self.windows.window_keys()
+            if key.startswith(("map:", "map-editor:"))
+        }
+        for key in map_ids:
+            if self.service.find_map(key) is not None:
+                self._refresh_map(key)
+
     def _refresh_map(self, key):
         self._validate_portrait(key)
         windows = [self.windows.find_window(prefix + key) for prefix in ("map:", "map-editor:")]
@@ -781,6 +793,7 @@ class MapsController(QObject):
             if not window:
                 continue
             widget = window.widget()
+            widget.project_root = project.root
             selected_before = self._selected_token(widget.view)
             widget.view.portal_labels = portal_labels.copy()
             editor = isinstance(widget, MapEditorWidget)
@@ -1031,7 +1044,13 @@ class MapsController(QObject):
 
     def asset_preview(self, key):
         asset = self.resources.asset(key)
-        return self.media.cached_preview(self.resources.root, asset.path) if asset else None
+        if asset:
+            return self.media.cached_preview(self.resources.root, asset.path, edge=128)
+        return None
+
+    def asset_path(self, key):
+        asset = self.resources.asset(key)
+        return asset.path if asset else None
 
     def _editor_place(self, map_id, layer, card_id, x, y):
         card = self.queries.resolve(card_id, "card", "object")
@@ -1264,6 +1283,8 @@ class MapsController(QObject):
             self.service.delete_token(map_id, token_id)
         elif action == "portrait":
             self._show_portrait(map_id, token)
+        elif action in {"reset_placement_size", "reset_card_size"}:
+            self._reset_token_size(map_id, token, action)
         elif action in {"hide", "show", "kill", "revive"}:
             changes = {
                 "hide": ("Скрыть токен", {"hidden": True}),
@@ -1292,3 +1313,28 @@ class MapsController(QObject):
                 self.open_participant(token.card_id, token.actor_id)
             else:
                 self.open_card(token.card_id)
+
+    def _reset_token_size(self, map_id, token, action):
+        try:
+            card = self.cards.get_card(token.card_id)
+            size = resolve_token(token, card)
+            if action == "reset_placement_size":
+                if size.placement_size_override:
+                    self.service.edit_token(
+                        map_id, token.id, cells_w=None, cells_h=None,
+                        command="Сбросить размер размещения",
+                    )
+                return
+            if not size.card_size_override:
+                return
+            generation = self.service.core.generation
+            accepted = QMessageBox.question(
+                self.window,
+                "Сбросить размер базовой карточки",
+                "Ручной размер базовой карточки будет сброшен на всех картах. "
+                "Явные размеры отдельных размещений сохранятся.",
+            ) == QMessageBox.StandardButton.Yes
+            if accepted and generation == self.service.core.generation:
+                self.cards.clear_card_token_size(card)
+        except ValueError as error:
+            self._error(str(error))

@@ -262,7 +262,7 @@ class MapEditorWidget(QWidget):
     asset_import_requested = Signal()
     asset_place_requested = Signal(str, str, float, float)
 
-    def __init__(self, undo_stack, queries, image_size, image_provider):
+    def __init__(self, undo_stack, queries, image_size, image_provider, image_path):
         super().__init__()
         self.setObjectName("mapEditorPage")
         self.project_root = None
@@ -334,7 +334,9 @@ class MapEditorWidget(QWidget):
         self.assets = QListView()
         self.assets.setAccessibleName("Карточки объектов с изображениями")
         self.assets.setIconSize(QSize(48, 48))
-        self.library_model = ObjectLibraryModel(queries, image_size, image_provider, self)
+        self.library_model = ObjectLibraryModel(
+            queries, image_size, image_provider, image_path, self,
+        )
         self.assets.setModel(self.library_model)
         self._library_selection = None
         self.library_model.modelAboutToBeReset.connect(self._remember_library_selection)
@@ -515,8 +517,7 @@ class MapEditorWidget(QWidget):
 
     def image_ready(self, root, name):
         if root == self.project_root:
-            self.library_model.images_changed()
-            self.view.viewport().update()
+            self.library_model.image_ready(name)
 
     camera_state = MapWidget.camera_state
     restore_camera_state = MapWidget.restore_camera_state
