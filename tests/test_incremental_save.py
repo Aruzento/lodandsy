@@ -187,11 +187,15 @@ def test_compound_failure_rolls_back_and_allows_same_revision_retry(tmp_path):
 
 
 @pytest.mark.parametrize("newer", [False, True])
-def test_commit_error_is_reconciled_before_retry(tmp_path, monkeypatch, newer):
-    card = Card("Before")
+@pytest.mark.parametrize("migrating", [False, True])
+def test_commit_error_is_reconciled_before_retry(tmp_path, monkeypatch, newer, migrating):
+    card = Card("Before", card_type="creature" if migrating else "note")
     with closing(SQLiteProjectStore.create(tmp_path / "world")) as store:
         store.save(ProjectSnapshot((card,), 1))
-        pending = ProjectSnapshot((replace(card, title="Committed"),), 3)
+        committed = replace(card, title="Committed")
+        if migrating:
+            committed = committed.with_fields({"creature_size": "tiny"})
+        pending = ProjectSnapshot((committed,), 3)
 
         class LostReturn(sqlite3.Connection):
             def commit(self):
@@ -225,6 +229,7 @@ def test_commit_error_is_reconciled_before_retry(tmp_path, monkeypatch, newer):
             assert store.load() == pending
         with pytest.raises(ProjectError, match="Acknowledged revision"):
             store.save(ProjectSnapshot((card,), 5), 0)
+        assert len(tuple(tmp_path.glob("LODANDSY-before-Card9-*.lodbackup"))) == int(migrating)
 
 
 @pytest.mark.parametrize("mutation", ["revision", "contents", "file", "identity", "unsupported"])

@@ -80,10 +80,10 @@ INTEGRATION = (
     | modules(
         "application",
         "app_controller project_actions project_controller project_catalogue "
-        "save_coordinator sqlite_project_store "
+        "save_coordinator sqlite_project_store project_storage "
         "workspace_state",
     )
-    | modules("ui", "app_shell inspector_panel tree_panel settings_dialog")
+    | modules("ui", "app_shell inspector_panel tree_panel settings_dialog storage_page")
 )
 INTEGRATION_EDGES = {
     ("lodandsy.domain.card_collection", "lodandsy.domain.document_payloads"),

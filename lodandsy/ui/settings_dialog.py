@@ -21,16 +21,20 @@ SECTIONS = {
     "rules": ("Игровая система", "Правила и расчёты D&D 5e 2014 для открытого мира."),
     "currency": ("Валюты", "Номиналы и точные курсы относительно базовой единицы."),
     "categories": ("Категории предметов", "Категории карточек Item для лута и магазина."),
-    "backup": ("Резервное копирование", "Создаёт копию сохранённых данных и ресурсов мира."),
+    "backup": (
+        "Хранилище и резервные копии", "Объём файлов открытого мира и его автоматических копий.",
+    ),
     "restore": ("Восстановление", "Восстанавливает мир из резервной копии в новую папку."),
 }
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, name, rules, economy, backup, restore, parent):
+    def __init__(self, name, rules, economy, backup, restore, storage, parent):
         super().__init__(parent)
         self.rules, self.economy = rules, economy
         self._actions = {"backup": backup, "restore": restore}
+        self.storage = storage
+        self.finished.connect(storage.dispose)
         self._force_close = False
         self.setWindowTitle(f"Настройки LODANDSY — {name}")
         self.setWindowIcon(icon("settings"))
@@ -58,7 +62,7 @@ class SettingsDialog(QDialog):
             group = QTreeWidgetItem(self.navigation, [label])
             group.setFlags(group.flags() & ~Qt.ItemFlag.ItemIsSelectable)
             for section in sections:
-                label = "Резервные копии" if section == "backup" else SECTIONS[section][0]
+                label = "Хранилище и копии" if section == "backup" else SECTIONS[section][0]
                 item = QTreeWidgetItem(group, [label])
                 item.setData(0, Qt.ItemDataRole.UserRole, section)
                 item.setToolTip(0, SECTIONS[section][0])
@@ -81,6 +85,7 @@ class SettingsDialog(QDialog):
         self.pages = QStackedWidget()
         self.pages.addWidget(rules)
         self.pages.addWidget(economy)
+        self.pages.addWidget(storage)
         self.data_page = QWidget()
         self.pages.addWidget(self.data_page)
         column.addWidget(self.pages, 1)
@@ -118,7 +123,9 @@ class SettingsDialog(QDialog):
         rule_section = section == "rules"
         data_section = section in self._actions
         self.pages.setCurrentWidget(
-            self.rules if rule_section else self.data_page if data_section else self.economy
+            self.rules if rule_section else
+            self.storage if section == "backup" else
+            self.data_page if data_section else self.economy
         )
         self.rules.check.setVisible(rule_section)
         self.rules.apply.setVisible(rule_section)
@@ -126,6 +133,8 @@ class SettingsDialog(QDialog):
         self.data_action.setVisible(data_section)
         if data_section:
             self._update_data_action()
+            if section == "backup":
+                self.storage.refresh()
         elif not rule_section:
             self.economy.select_section(section)
 

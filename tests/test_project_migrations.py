@@ -194,7 +194,8 @@ def test_map12_preserves_old_maps_and_requires_verified_backup(
     with closing(connect_database(store.path, readonly=True)) as connection:
         versions = dict(connection.execute(version_query))
         assert versions == {document.id: 12, other.id: 9}
-    backup, = set(tmp_path.glob(pattern)) - failed_backups
+    backup, = failed_backups
+    assert set(tmp_path.glob(pattern)) == {backup}
     with closing(SQLiteProjectStore.restore(backup, tmp_path / "before-map12")) as restored:
         assert restored.load() == original and restored.project_id == store.project_id
     root = store.root
@@ -214,7 +215,7 @@ def test_failed_map10_upgrade_preserves_original_world(
     store, _, original, updated, _ = map9_world(project, tmp_path, qtbot)
     before = hashlib.sha256(store.path.read_bytes()).hexdigest()
     if stage == "backup":
-        def fail_backup(_, *, verification_root):
+        def fail_backup(_, *, verification_root, marker):
             raise OSError("fault before migration")
 
         monkeypatch.setattr(store, "backup", fail_backup)
@@ -323,6 +324,6 @@ def test_map10_multiple_map_upgrades_only_backup_the_required_writes(
     loaded = store.load()
     assert {m.id: m for m in loaded.maps} == {m.id: m for m in final.maps}
     backups = tuple(tmp_path.glob("LODANDSY-before-Map10-*.lodbackup"))
-    assert len(backups) == (1 if batch else 2)
+    assert len(backups) == 1
     store.save(replace(loaded, revision=revision + 1))
     assert set(tmp_path.glob("LODANDSY-before-Map10-*.lodbackup")) == set(backups)

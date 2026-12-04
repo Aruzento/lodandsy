@@ -38,6 +38,6 @@ class BackgroundTasks(QObject):
     def invalidate(self):
         self._generation += 1
 
-    def shutdown(self):
+    def shutdown(self, *, wait=True):
         self.invalidate()
-        self._executor.shutdown(wait=True)
+        self._executor.shutdown(wait=wait)

@@ -23,8 +23,22 @@ from lodandsy.application.economy_codec import (
     encode_wallet,
 )
 from lodandsy.application.fog_geometry import decode_fog
+from lodandsy.application.project_storage import (
+    DATABASE_NAME,
+    MANUAL_MARKER,
+    automatic_marker,
+    file_identity,
+    inspect_backup,
+    retry_archives,
+    scan_storage,
+)
 from lodandsy.application.table_column_codec import decode_column, encode_settings
-from lodandsy.domain.card import CREATURE_SIZE_CARD_VERSION, Card, validate_card_id
+from lodandsy.domain.card import (
+    CREATURE_SIZE_CARD_VERSION,
+    Card,
+    card_payload_version,
+    validate_card_id,
+)
 from lodandsy.domain.card_collection import CardCollection
 from lodandsy.domain.currency import CurrencySystem
 from lodandsy.domain.document_payloads import project_entities
@@ -46,7 +60,6 @@ from lodandsy.domain.project_settings import ProjectSettings
 from lodandsy.domain.rules_5e14 import ProjectRules
 from lodandsy.domain.table_document import RowRecord, TableDocument
 
-DATABASE_NAME = "project.sqlite3"
 LOCK_NAME = ".lodandsy.lock"
 SCHEMA_VERSION = 17
 MAX_BACKUP_BYTES = 4 * 1024**3
@@ -64,6 +77,10 @@ TOKEN_FIELDS = {
 
 
 class ProjectError(ValueError):
+    pass
+
+
+class InsufficientSpaceError(ProjectError):
     pass
 
 
@@ -137,10 +154,28 @@ class ProjectSnapshot:
 
 
 @dataclass(frozen=True)
+class PayloadFormats:
+    card: int = 8
+    map: int = 9
+
+    def merge(self, other):
+        return PayloadFormats(max(self.card, other.card), max(self.map, other.map))
+
+    def advances_from(self, previous):
+        return "-".join(
+            name for name, advanced in (
+                (f"Card{self.card}", self.card > previous.card),
+                (f"Map{self.map}", self.map > previous.map),
+            ) if advanced
+        )
+
+
+@dataclass(frozen=True)
 class VerifiedProject:
     snapshot: ProjectSnapshot
     entities: EntityCollection
     map_versions: dict[str, int]
+    formats: PayloadFormats
 
 
 @dataclass(frozen=True)
@@ -148,16 +183,19 @@ class StoredRevision:
     snapshot: ProjectSnapshot
     map_versions: dict[str, int]
     payloads: dict[str, object]
+    formats: PayloadFormats = PayloadFormats()
     acknowledged_base: int | None = None
 
     @classmethod
-    def verified(cls, snapshot, map_versions, collection, *, acknowledged_base=None):
+    def verified(
+        cls, snapshot, map_versions, collection, formats, *, acknowledged_base=None,
+    ):
         return cls(
             snapshot, map_versions, {e.id: collection.payload(e.id) for e in snapshot.entities},
-            acknowledged_base,
+            formats, acknowledged_base,
         )
 
-    def matches(self, snapshot, map_versions):
+    def matches(self, snapshot, map_versions, formats):
         previous = self.snapshot
         return (
             previous.revision == snapshot.revision
@@ -165,6 +203,7 @@ class StoredRevision:
             and previous.currency == snapshot.currency
             and previous.custom_categories == snapshot.custom_categories
             and self.map_versions == map_versions
+            and self.formats == formats
             and all(
                 before == after or (
                     len(before) == len(after)
@@ -232,7 +271,9 @@ def _space_message(path, stage, required):
 def _require_space(directory, stage, required):
     free = shutil.disk_usage(directory).free
     if free < required:
-        raise ProjectError(f"{_space_message(directory, stage, required)} Доступно {free} байт.")
+        raise InsufficientSpaceError(
+            f"{_space_message(directory, stage, required)} Доступно {free} байт."
+        )
 
 
 @contextmanager
@@ -244,7 +285,7 @@ def _disk_stage(path, stage, required):
             message = _space_message(path, stage, required)
             if isinstance(error, OSError):
                 raise OSError(errno.ENOSPC, message) from error
-            raise ProjectError(message) from error
+            raise InsufficientSpaceError(message) from error
         raise
 
 
@@ -579,6 +620,38 @@ class SQLiteProjectStore:
         return version
 
     @staticmethod
+    def _read_payload_formats(connection):
+        if connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_payload_formats'"
+        ).fetchone() is None:
+            return PayloadFormats()
+        rows = connection.execute(
+            "SELECT id,card,map FROM project_payload_formats LIMIT 2"
+        ).fetchall()
+        if len(rows) == 1:
+            key, card, map_version = rows[0]
+            if (
+                key == 1 and type(card) is int and 8 <= card <= CREATURE_SIZE_CARD_VERSION
+                and type(map_version) is int and 9 <= map_version <= TEXT_MAP_VERSION
+            ):
+                return PayloadFormats(card, map_version)
+        raise ProjectError("Некорректная запись о завершённых переходах форматов")
+
+    @staticmethod
+    def _record_payload_formats(connection, formats):
+        if formats == SQLiteProjectStore._read_payload_formats(connection):
+            return
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS project_payload_formats("
+            "id INTEGER PRIMARY KEY CHECK(id=1),card INTEGER NOT NULL,map INTEGER NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO project_payload_formats VALUES(1,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET card=excluded.card,map=excluded.map",
+            (formats.card, formats.map),
+        )
+
+    @staticmethod
     def _database_identity(database):
         try:
             info = database.lstat()
@@ -640,7 +713,7 @@ class SQLiteProjectStore:
                 raise ProjectError("Файл базы проекта был заменён во время проверки.")
             store._file_identity = metadata.database_identity
             store._stored = StoredRevision.verified(
-                verified.snapshot, verified.map_versions, verified.entities,
+                verified.snapshot, verified.map_versions, verified.entities, verified.formats,
             )
         except Exception:
             store.close()
@@ -671,7 +744,7 @@ class SQLiteProjectStore:
         try:
             with closing(connect_database(path, readonly=True)) as connection:
                 connection.execute("BEGIN")
-                snapshot, versions, project_id = cls._decode_snapshot(
+                snapshot, versions, project_id, formats = cls._decode_snapshot(
                     connection, expected_project_id,
                 )
                 collection = snapshot.entity_collection()
@@ -679,7 +752,7 @@ class SQLiteProjectStore:
                     snapshot, cards=CardCollection(entities=collection).all(),
                     entities=collection.summaries(),
                 )
-                return VerifiedProject(snapshot, collection, versions), project_id
+                return VerifiedProject(snapshot, collection, versions, formats), project_id
         except sqlite3.Error as error:
             raise ProjectError(f"Cannot read project: {error}") from error
         except (ValueError, TypeError, KeyError, RecursionError) as error:
@@ -785,7 +858,12 @@ class SQLiteProjectStore:
                 categories,
             )
             versions = dict(connection.execute("SELECT id,payload_version FROM map_document"))
-            return snapshot, versions, project_id
+            observed = PayloadFormats(
+                max((card_payload_version(card.values) for card in cards), default=8),
+                max(9, max(versions.values(), default=9)),
+            )
+            formats = cls._read_payload_formats(connection).merge(observed)
+            return snapshot, versions, project_id, formats
         except sqlite3.Error as error:
             raise ProjectError(f"Cannot read project: {error}") from error
         except (ValueError, TypeError, KeyError, RecursionError) as error:
@@ -941,16 +1019,16 @@ class SQLiteProjectStore:
         with closing(connect_database(self.path)) as connection, connection:
             connection.execute("PRAGMA synchronous=FULL")
             connection.execute("BEGIN IMMEDIATE")
-            persisted, map_versions, _ = self._decode_snapshot(connection, self.project_id)
+            persisted, map_versions, _, formats = self._decode_snapshot(connection, self.project_id)
             self._check_identity()
-            recovered = self._confirm_stored_revision(persisted, map_versions)
+            recovered = self._confirm_stored_revision(persisted, map_versions, formats)
             previous = self._stored
             current = persisted.revision
             retry = expected_revision is not None and expected_revision != current
             if retry and expected_revision != self._stored.acknowledged_base:
                 raise ProjectError("Acknowledged revision does not match the saved project")
             if snapshot.revision <= current:
-                if (recovered or retry) and previous.matches(snapshot, map_versions):
+                if (recovered or retry) and previous.matches(snapshot, map_versions, formats):
                     return
                 raise ProjectError("Stale revision cannot overwrite the saved project")
 
@@ -962,25 +1040,23 @@ class SQLiteProjectStore:
                 )
                 for document in snapshot.maps
             }
-            old_versions = previous.map_versions
-            previous_max = max(old_versions.values(), default=9)
-            map_upgrade = max(
-                (version for key, version in versions.items()
-                 if current > 0 and version >= TRANSFORM_MAP_VERSION
-                 and version > old_versions.get(key, previous_max)),
-                default=0,
+            card_versions = {
+                key: collection.payload(key).version for key in changed["card"]
+            }
+            target_formats = formats.merge(
+                PayloadFormats(
+                    max(card_versions.values(), default=8), max(versions.values(), default=9),
+                )
             )
-            card_upgrade = current > 0 and any(
-                collection.payload(key).version == CREATURE_SIZE_CARD_VERSION
-                and getattr(previous.payloads.get(key), "version", None)
-                != CREATURE_SIZE_CARD_VERSION
-                for key in changed["card"]
+            upgrades = target_formats.advances_from(formats)
+            conversions = any(
+                version > previous.map_versions.get(key, version)
+                for key, version in versions.items()
+            ) or any(
+                version > getattr(previous.payloads.get(key), "version", version)
+                for key, version in card_versions.items()
             )
-            upgrades = "-".join(filter(None, (
-                f"Card{CREATURE_SIZE_CARD_VERSION}" if card_upgrade else "",
-                f"Map{map_upgrade}" if map_upgrade else "",
-            )))
-            if upgrades:
+            if upgrades and current > 0:
                 self._backup_before_payload_upgrade(previous, upgrades)
 
             prior_assets = {asset.id: asset for asset in previous.snapshot.assets}
@@ -991,16 +1067,19 @@ class SQLiteProjectStore:
             self._write_delta(
                 connection, previous, snapshot, removed, changed, versions, _rewrite_all,
             )
+            self._record_payload_formats(connection, target_formats)
             next_revision = StoredRevision.verified(
-                snapshot, versions, collection,
+                snapshot, versions, collection, target_formats,
                 acknowledged_base=current if expected_revision is None else expected_revision,
             )
-            if upgrades:
-                written, written_versions, _ = self._decode_snapshot(connection, self.project_id)
+            if upgrades or conversions:
+                written, written_versions, _, written_formats = self._decode_snapshot(
+                    connection, self.project_id,
+                )
                 if not next_revision.matches(
-                    replace(written, revision=snapshot.revision), written_versions,
+                    replace(written, revision=snapshot.revision), written_versions, written_formats,
                 ):
-                    raise ProjectError(f"Проверка перехода на {upgrades} не пройдена")
+                    raise ProjectError("Проверка перехода форматов не пройдена")
             updated = connection.execute(
                 "UPDATE metadata SET revision=? WHERE project_id=? AND revision=?",
                 (snapshot.revision, self.project_id, current),
@@ -1016,14 +1095,14 @@ class SQLiteProjectStore:
         if self._database_identity(self.path) != self._file_identity:
             raise ProjectError("Файл базы проекта был заменён. Откройте проект заново.")
 
-    def _confirm_stored_revision(self, snapshot, map_versions):
+    def _confirm_stored_revision(self, snapshot, map_versions, formats):
         # Matching every typed value reuses the domain proof of a verified revision.
         # A different source must never be adopted as the base of a pending write.
-        if self._stored.matches(snapshot, map_versions):
+        if self._stored.matches(snapshot, map_versions, formats):
             self._pending = None
             return False
         if self._pending is not None and self._pending.matches(
-            snapshot, map_versions,
+            snapshot, map_versions, formats,
         ):
             self._stored, self._pending = self._pending, None
             return True
@@ -1103,9 +1182,27 @@ class SQLiteProjectStore:
             )
 
     def _backup_before_payload_upgrade(self, previous, versions):
-        archive = self.root.parent / f"LODANDSY-before-{versions}-{uuid4().hex[:12]}.lodbackup"
+        project_id = self.project_id
+        revision = previous.snapshot.revision
+        prefix = f"LODANDSY-before-{versions}-{project_id}-r{revision}-"
+        marker = automatic_marker(project_id, revision, versions)
+        for archive in retry_archives(self.root.parent, marker, prefix):
+            try:
+                self._verify_upgrade_backup(archive, previous, versions, reused=True)
+            except InsufficientSpaceError:
+                raise
+            except (ProjectError, zipfile.BadZipFile):
+                continue
+            return
+        archive = self.root.parent / f"{prefix}{uuid4().hex[:12]}.lodbackup"
         temporary_root = Path(tempfile.gettempdir()).resolve()
-        size = self.backup(archive, verification_root=temporary_root)
+        self.backup(archive, verification_root=temporary_root, marker=marker)
+        self._verify_upgrade_backup(archive, previous, versions)
+
+    def _verify_upgrade_backup(self, archive, previous, versions, *, reused=False):
+        temporary_root = Path(tempfile.gettempdir()).resolve()
+        with zipfile.ZipFile(archive) as bundle:
+            size = sum(entry.file_size for entry in bundle.infolist())
         with ExitStack() as staging:
             with _disk_stage(temporary_root, VERIFY_STAGE, size):
                 temporary = staging.enter_context(tempfile.TemporaryDirectory(
@@ -1115,9 +1212,79 @@ class SQLiteProjectStore:
             restored, verified = self.restore_with_snapshot(archive, target, verification=True)
             with closing(restored):
                 if restored.project_id != self.project_id or not previous.matches(
-                    verified.snapshot, verified.map_versions,
+                    verified.snapshot, verified.map_versions, verified.formats,
                 ):
                     raise ProjectError(f"Не прошла проверка резервной копии перед {versions}")
+                if reused:
+                    assets = previous.snapshot.assets
+                    for asset in assets:
+                        self._verify_asset(asset)
+                    if self._extra_asset_checksums(assets) != restored._extra_asset_checksums(
+                        assets,
+                    ):
+                        raise ProjectError("Дополнительные файлы после создания копии изменились")
+
+    def _extra_asset_checksums(self, assets):
+        checksums = {}
+        for path, name, size in self._unregistered_assets(assets):
+            with path.open("rb") as stream:
+                checksums[name] = size, hashlib.file_digest(stream, "sha256").digest()
+        return checksums
+
+    @classmethod
+    def _backup_database_info(cls, source):
+        try:
+            embedded = isinstance(source, bytes)
+            with closing(
+                sqlite3.connect(":memory:") if embedded else connect_database(source, readonly=True)
+            ) as connection:
+                if embedded:
+                    connection.deserialize(source)
+                    connection.execute("PRAGMA trusted_schema=OFF")
+                    connection.execute("PRAGMA query_only=ON")
+                schema = cls._check_schema(connection)
+                rows = connection.execute(
+                    "SELECT project_id,revision FROM metadata LIMIT 2"
+                ).fetchall()
+                if len(rows) != 1 or type(rows[0][1]) is not int or rows[0][1] < 0:
+                    raise ProjectError("Некорректные данные мира в резервной копии")
+                card, = connection.execute(
+                    "SELECT COALESCE(MAX(payload_version),8) FROM card_content"
+                ).fetchone()
+                map_version, = connection.execute(
+                    "SELECT COALESCE(MAX(payload_version),9) FROM map_document"
+                ).fetchone()
+                owner, revision = rows[0]
+                return owner, revision, f"SQLite{schema} · Card{card} · Map{map_version}"
+        except sqlite3.Error as error:
+            raise ProjectError(f"Не удалось прочитать данные мира из архива: {error}") from error
+
+    def storage_usage(self, project_id, stopped):
+        return scan_storage(
+            self.root, project_id, self._backup_database_info, MAX_BACKUP_BYTES, stopped,
+        )
+
+    @project_operation
+    def delete_automatic_backups(self, selected):
+        parent = self.root.parent
+        for expected in selected:
+            if expected.path.parent != parent:
+                raise ProjectError("Архив находится за пределами каталога резервных копий")
+            current = inspect_backup(
+                expected.path, self.project_id, self._backup_database_info, MAX_BACKUP_BYTES,
+                lambda: False,
+            )
+            if current != expected:
+                raise ProjectError(f"Архив изменился. Обновите список. {expected.path.name}")
+        failures = []
+        for entry in selected:
+            try:
+                if file_identity(entry.path) != entry.identity:
+                    raise ProjectError("Архив изменился после проверки")
+                entry.path.unlink()
+            except (OSError, ValueError) as error:
+                failures.append(f"{entry.path.name} — {error}")
+        return tuple(failures)
 
     @project_operation
     def import_asset(
@@ -1191,10 +1358,11 @@ class SQLiteProjectStore:
                     raise ProjectError("Asset path is outside the project")
                 yield path, name, path.stat().st_size
 
-    def _write_backup_archive(self, destination, database, assets):
+    def _write_backup_archive(self, destination, database, assets, marker):
         archive = destination.with_name(destination.name + f".{uuid4().hex}.tmp")
         try:
             with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as bundle:
+                bundle.comment = marker
                 bundle.write(database, DATABASE_NAME)
                 for asset in assets:
                     self._verify_asset(asset)
@@ -1229,7 +1397,7 @@ class SQLiteProjectStore:
             archive.unlink(missing_ok=True)
 
     @project_operation
-    def backup(self, destination: Path, *, verification_root=None) -> int:
+    def backup(self, destination: Path, *, verification_root=None, marker=MANUAL_MARKER) -> int:
         destination = Path(destination).resolve()
         if destination.is_relative_to(self.root):
             raise ProjectError("Save backups outside the project folder")
@@ -1263,7 +1431,7 @@ class SQLiteProjectStore:
                         backup.execute("PRAGMA foreign_keys=ON")
                         source.backup(backup)
                 with _disk_stage(destination, ARCHIVE_STAGE, archive_bytes):
-                    return self._write_backup_archive(destination, database, assets)
+                    return self._write_backup_archive(destination, database, assets, marker)
 
     @classmethod
     def restore(cls, archive: Path, destination: Path, *, verification=False):

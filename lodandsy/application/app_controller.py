@@ -33,6 +33,7 @@ from lodandsy.ui.entity_picker import EntityPicker
 from lodandsy.ui.icons import icon
 from lodandsy.ui.rules_editor import RulesEditor
 from lodandsy.ui.settings_dialog import SettingsDialog
+from lodandsy.ui.storage_page import StoragePage
 from lodandsy.ui.window_manager import WindowManager
 
 
@@ -391,9 +392,14 @@ class AppController:
                 self.economy.used_denominations(),
                 apply_economy,
             )
+            project_id = project.project_id
+            storage = StoragePage(
+                lambda stopped: project.storage_usage(project_id, stopped),
+                project.delete_automatic_backups,
+            )
             self.settings_window = SettingsDialog(
                 project.root.name, RulesEditor(self.cards_service), economy,
-                controller.backup_action, controller.restore_action, self.window,
+                controller.backup_action, controller.restore_action, storage, self.window,
             )
             self.settings_window.finished.connect(lambda _: setattr(self, "settings_window", None))
         dialog = self.settings_window

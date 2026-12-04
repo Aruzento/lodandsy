@@ -652,6 +652,14 @@ def main():
             controller.window_manager.close_window(f"map:{other_map.id}")
             assert project.save_current()
             assert list(project.store.root.parent.glob("LODANDSY-before-Card9-*.lodbackup"))
+            storage = controller.open_settings("backup").storage
+            wait(app, lambda: storage.archives.topLevelItemCount() == 3)
+            assert storage.values["backups"].text().startswith("3 ·")
+            assert all(
+                storage.archives.topLevelItem(index).text(3) == project.store.project_id
+                for index in range(3)
+            )
+            controller.settings_window.reject()
             expected = project.store.load()
             print("Smoke: snapshot saved", flush=True)
             project._save_ui_state()
@@ -686,6 +694,7 @@ def main():
                 "map11_hidden_tokens_and_gm_notes": True,
                 "map12_gm_text_and_verified_backup": True,
                 "card9_creature_size_and_verified_backup": True,
+                "project_storage_lists_migration_backups": True,
                 "map_note_owns_distinct_child_document_and_inventory_wallet": True,
                 "player_presentation_shared_tiles_vector_fog": True,
                 "passed": True,

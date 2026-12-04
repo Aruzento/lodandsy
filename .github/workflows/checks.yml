@@ -36,4 +36,4 @@ jobs:
           tests/test_v001_followup.py
           tests/test_followup_r2.py tests/test_map_token_resize.py
           tests/test_separate_map_editor.py tests/test_map_text.py tests/test_map_media.py
-          tests/test_creature_size.py
+          tests/test_creature_size.py tests/test_project_storage.py
