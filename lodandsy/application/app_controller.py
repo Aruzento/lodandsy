@@ -111,6 +111,7 @@ class AppController:
             self.open_card_editor,
             self.ensure_project,
             self.card_views.request_card_creation,
+            self._show_created_card,
             self.references,
         )
         self.inspector_binding = CardInspectorBinding(
@@ -167,11 +168,8 @@ class AppController:
         tree.entity_selected.connect(self._on_navigator_selected)
         tree.entity_open_requested.connect(self.open_entity)
         tree.create_requested.connect(self._on_create_requested)
-        tree.typed_create_requested.connect(self._on_create_requested)
+        tree.card_creation_requested.connect(self._request_card_creation)
         tree.folder_create_requested.connect(self.create_folder)
-        tree.player_create_requested.connect(
-            lambda title, parent, kind: self._on_create_requested(title, parent, kind, player=True)
-        )
         tree.rename_requested.connect(self.rename_card)
         tree.delete_requested.connect(self.delete_card)
         tree.reparent_requested.connect(self._on_reparent_requested)
@@ -286,9 +284,13 @@ class AppController:
     def open_card_editor(self, key):
         return self.card_views.open_card_editor(key)
 
-    def create_card(self, title, parent_id=None, *, card_type="note", player=False):
+    def create_card(
+        self, title, parent_id=None, *, card_type="note", player=False, initial_fields=None,
+    ):
         with self.core.transaction():
-            card = self.cards_service.create_card(title, parent_id, card_type=card_type)
+            card = self.cards_service.create_card(
+                title, parent_id, card_type=card_type, initial_fields=initial_fields,
+            )
             if player:
                 self.cards_service.set_player(card.id, True, create=True)
         return self.cards_service.get_card(card.id)
@@ -644,15 +646,29 @@ class AppController:
         parent_id: object,
         card_type="note",
         player=False,
+        initial_fields=None,
     ) -> None:
-        resolved_parent_id = self._optional_card_id(parent_id)
+        try:
+            card = self.create_card(
+                title, self._optional_card_id(parent_id), card_type=card_type,
+                player=player, initial_fields=initial_fields,
+            )
+        except ValueError as error:
+            self.window.show_notice(str(error))
+            return
+        self._show_created_card(card.id)
 
-        self.create_card(
-            title,
-            resolved_parent_id,
-            card_type=card_type,
-            player=player,
-        )
+    def _request_card_creation(self, parent_id):
+        creation = self.card_views.request_card_creation(self.window.tree_panel)
+        if creation is not None:
+            self._on_create_requested(
+                creation.title, parent_id, creation.card_type, creation.player,
+                initial_fields=creation.fields,
+            )
+
+    def _show_created_card(self, key):
+        self.open_card_editor(key)
+        self.window.tree_panel.reveal_node(f"card:{key}")
 
     def _on_move_requested(self, card_id: str, parent_id: object, position: int) -> None:
         self.actions.update_entity(

@@ -7,7 +7,7 @@ from PySide6.QtGui import QUndoCommand
 
 from lodandsy.application.maps_service import map_payload
 from lodandsy.domain.actor_state import ActorRef
-from lodandsy.domain.card import Card, CardPayload, Portrait
+from lodandsy.domain.card import CardPayload, Portrait
 from lodandsy.domain.card_schema import ACTOR_TYPES
 from lodandsy.domain.currency import CoinAmount
 from lodandsy.domain.document_payloads import (
@@ -442,9 +442,12 @@ class ProjectActions:
         return token
 
     def create_card_placement(
-        self, map_id, title, x, y, *, card_type="character", asset_id=None, player=False
+        self, map_id, title, x, y, *, card_type="character", asset_id=None, player=False,
+        initial_fields=None,
     ):
-        card = Card(title, card_type=card_type, portrait=Portrait(asset_id) if asset_id else None)
+        card = self.cards.prepare_card(title, card_type=card_type, initial_fields=initial_fields)
+        if asset_id:
+            card = replace(card, portrait=Portrait(asset_id))
         return self.add_card_placement(card, map_id, x, y, player=player)
 
     def create_object_card(self, title, asset_id):

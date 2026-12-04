@@ -45,6 +45,7 @@ class MapsController(QObject):
         open_card,
         ensure_project,
         request_card_creation,
+        show_created_card,
         queries,
     ):
         super().__init__(window)
@@ -55,6 +56,7 @@ class MapsController(QObject):
         self.open_participant_inventory = lambda card_id, actor_id: None
         self.tasks = BackgroundTasks(self, workers=2, name="map-images")
         self.request_card_creation = request_card_creation
+        self.show_created_card = show_created_card
         self.queries = queries
         self.request_note_document = lambda: None
         self.choose_note_target = lambda previous: None
@@ -388,7 +390,7 @@ class MapsController(QObject):
                 widget.view.token_add_requested.connect(lambda x, y: self._add_token(map_id, x, y))
                 widget.view.card_exists = self._is_card
                 widget.view.card_dropped.connect(
-                    lambda card, x, y: self.service.add_token(map_id, card, x, y)
+                    lambda card, x, y: self._drop_card(map_id, card, x, y)
                 )
 
             return widget
@@ -1218,9 +1220,12 @@ class MapsController(QObject):
         try:
             x, y = max(0, x), max(0, y)
             if result == EntityPicker.CREATE:
-                title, kind, player, ok = self.request_card_creation(self.window)
-                if ok and generation == self.service.core.generation:
-                    self.create_card_token(map_id, None, title, x, y, card_type=kind, player=player)
+                creation = self.request_card_creation(self.window)
+                if creation is not None and generation == self.service.core.generation:
+                    self.create_card_token(
+                        map_id, None, creation.title, x, y, card_type=creation.card_type,
+                        player=creation.player, initial_fields=creation.fields, reveal=True,
+                    )
                 return
             card = self.cards.get_card(key)
             actor_id, accepted = self.choose_token_actor(card)
@@ -1228,18 +1233,30 @@ class MapsController(QObject):
                 return
             if self.service.find_map(map_id) is not None:
                 token = self.service.add_token(map_id, key, x, y, actor_id=actor_id)
-                window = self.windows.find_window("map:" + map_id)
-                if window:
-                    viewer = window.widget()
-                    viewer.tool_state.activate("select")
-                    viewer.view.select_token(token.id)
+                self._select_new_token(map_id, token.id, center=True)
         except ValueError as error:
             self._error(str(error))
 
+    def _drop_card(self, map_id, card_id, x, y):
+        try:
+            token = self.service.add_token(map_id, card_id, x, y)
+        except ValueError as error:
+            self._error(str(error))
+            return
+        self._select_new_token(map_id, token.id)
+
+    def _select_new_token(self, map_id, token_id, *, center=False):
+        window = self.windows.find_window(f"map:{map_id}")
+        if window:
+            viewer = window.widget()
+            viewer.tool_state.activate("select")
+            viewer.view.select_token(token_id, center=center)
+
     def create_card_token(
-        self, map_id, source, title, x, y, *, card_type="character", player=False
+        self, map_id, source, title, x, y, *, card_type="character", player=False,
+        initial_fields=None, reveal=False,
     ):
-        self.cards.prepare_card(title, card_type=card_type)
+        self.cards.prepare_card(title, card_type=card_type, initial_fields=initial_fields)
         self.service.get_map(map_id)
 
         def publish(asset, error):
@@ -1256,14 +1273,11 @@ class MapsController(QObject):
                 card_type=card_type,
                 asset_id=asset.id if asset else None,
                 player=player,
+                initial_fields=initial_fields,
             )
-            window = self.windows.find_window(f"map:{map_id}")
-            if window:
-                viewer = window.widget()
-                if viewer.tool_state.active == "token":
-                    viewer.tool_state.activate("select")
-                for item in viewer.view._tokens:
-                    item.setSelected(item.token.id == token.id)
+            self._select_new_token(map_id, token.id)
+            if reveal:
+                self.show_created_card(token.card_id)
             return True
 
         if source is None:

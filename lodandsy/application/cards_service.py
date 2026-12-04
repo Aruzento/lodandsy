@@ -12,6 +12,7 @@ from lodandsy.domain.card_collection import CardCollection
 from lodandsy.domain.card_schema import (
     ACTOR_TYPES,
     CARD_TYPES,
+    CREATION_FIELDS,
     FIELD_DEFINITIONS,
     TOKEN_SIZE_FIELDS,
     field_definition,
@@ -456,8 +457,22 @@ class CardsService(QObject):
     def all(self):
         return self.cards.all()
 
-    def prepare_card(self, title, parent_id=None, *, card_type="note"):
-        return Card(title, parent_id=parent_id, card_type=card_type)
+    @staticmethod
+    def _initial_values(card_type, fields):
+        supplied = {} if fields is None else dict(fields)
+        if supplied.keys() - set(CREATION_FIELDS.get(card_type, ())):
+            raise ValueError("Начальные поля не поддерживаются для этого типа карточки")
+        values = {key: value for key, value in supplied.items() if value is not None}
+        values.update(
+            (key + "_mode", "manual") for key in ("hp_max", "ac", "speed") if key in values
+        )
+        return tuple(values.items())
+
+    def prepare_card(self, title, parent_id=None, *, card_type="note", initial_fields=None):
+        return Card(
+            title, parent_id=parent_id, card_type=card_type,
+            values=self._initial_values(card_type, initial_fields),
+        )
 
     def reference_info(self, key):
         from lodandsy.application.rich_html import html_text
@@ -515,9 +530,12 @@ class CardsService(QObject):
             ),
         )
 
-    def create_card(self, title, parent_id=None, *, card_type="note"):
+    def create_card(self, title, parent_id=None, *, card_type="note", initial_fields=None):
         with self.core.transaction():
-            card = self.cards.create(title, parent_id, card_type=card_type)
+            card = self.cards.create(
+                title, parent_id, card_type=card_type,
+                values=self._initial_values(card_type, initial_fields),
+            )
             self.core.after_commit(lambda: self.core.entity_created.emit(card.id))
             self.core.after_commit(lambda: self.card_created.emit(card.id))
             self.core.mark_changed()

@@ -9,7 +9,7 @@ from lodandsy.application.workspace_state import capture_workspace, restore_work
 from lodandsy.domain.card import Card
 from lodandsy.domain.document_payloads import project_entities
 from lodandsy.domain.map_document import MapDocument
-from lodandsy.ui.card_creation_dialog import CardCreationDialog
+from lodandsy.ui.card_creation_dialog import CardCreation, CardCreationDialog
 from lodandsy.ui.project_tree_model import NODE_ID_ROLE, NODE_KIND_ROLE, ProjectTreeModel
 from lodandsy.ui.tree_panel import TreePanel
 from tests.project_fixture import text_table
@@ -196,7 +196,9 @@ def test_row_action_opens_document_and_pins_to_its_row_during_menu(project, qtbo
     move_over(viewport, before.center())
     qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
     assert app.window_manager.find_window(f"card-editor:{card.id}") is first
-    monkeypatch.setattr(CardCreationDialog, "get_card", lambda *a: ("Child", "note", False, True))
+    monkeypatch.setattr(
+        CardCreationDialog, "get_card", lambda *args, **kwargs: CardCreation("Child", "note"),
+    )
     menu = panel.context_menu(index)
     action(action(menu, "child").menu(), "create-card").trigger()
     assert app.cards.child_ids(card.id)

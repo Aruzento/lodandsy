@@ -45,35 +45,41 @@ class ProjectTreeModel(QStandardItemModel):
             raise ValueError("Entity ids must be unique")
         if any(e.parent_id is not None and e.parent_id not in ids for e in entities):
             raise ValueError("Unknown parent in entity summaries")
-        if ids == set(self._items) and all(
+        existing = self._items.keys()
+        reset = not (existing <= ids and all(
             (
                 self._items[e.id].data(NODE_KIND_ROLE) == e.kind
                 and self._items[e.id].index().parent().data(NODE_ID_ROLE) == e.parent_id
                 and self._items[e.id].row() == e.position
             )
-            for e in entities
-        ):
-            for entity in entities:
-                item = self._items[entity.id]
+            for e in entities if e.id in existing
+        ))
+        if reset:
+            self.clear()
+            self._nodes.clear()
+            self._items.clear()
+        added = []
+        for entity in entities:
+            decoration = self._decoration(entity, card_types)
+            item = self._items.get(entity.id)
+            if item is not None:
                 if item.text() != entity.title:
                     item.setText(entity.title)
-                decoration = self._decoration(entity, card_types)
                 if item.icon().cacheKey() != decoration.cacheKey():
                     item.setIcon(decoration)
-            return
-        self.clear()
-        self._nodes, self._items = {}, {}
-        for entity in entities:
-            item = QStandardItem(self._decoration(entity, card_types), entity.title)
+                continue
+            item = QStandardItem(decoration, entity.title)
             item.setEditable(entity.kind == "card" and card_types.get(entity.id) == "folder")
             item.setData(entity.kind, NODE_KIND_ROLE)
             item.setData(entity.id, NODE_ID_ROLE)
             item.setData(f"{entity.kind}:{entity.id}", NODE_KEY_ROLE)
             self._nodes[f"{entity.kind}:{entity.id}"] = item
             self._items[entity.id] = item
-        for entity in entities:
+            added.append(entity)
+        for entity in added:
             parent = self._items.get(entity.parent_id, self.invisibleRootItem())
             parent.appendRow(self._items[entity.id])
+        return reset, bool(added)
 
     def flags(self, index):
         if not index.isValid():

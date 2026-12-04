@@ -31,6 +31,7 @@ from lodandsy.domain.item_categories import STANDARD_CATEGORIES
 from lodandsy.domain.map_document import MapGrid, MapPortal, MapShape, MapText
 from lodandsy.domain.table_document import ColumnDefinition, RowRecord
 from lodandsy.ui.app_shell import AppShell
+from lodandsy.ui.card_creation_dialog import CardCreationDialog
 from lodandsy.ui.game_labels import ATTRIBUTES_PAGE, MODIFIERS_PAGE
 from lodandsy.ui.map_vectors import rotation_handle
 from lodandsy.ui.modifier_editor import ModifierDialog
@@ -105,6 +106,45 @@ def managed_projects_smoke(app, project, root, screenshots):
     welcome.show()
     capture(welcome, "03-welcome-projects.png")
     welcome.close()
+
+
+def card_creation_smoke(controller, project):
+    folder = controller.create_card("Папка дозора", card_type="folder")
+    parent = controller.create_card("Дозор", folder.id)
+    panel = controller.window.tree_panel
+    index = panel.tree_model.index_for_node(f"card:{parent.id}")
+    errors = []
+
+    def confirm():
+        dialog = QApplication.activeModalWidget()
+        try:
+            assert isinstance(dialog, CardCreationDialog)
+            dialog.title_edit.setText("Страж")
+            dialog.card_type.setCurrentIndex(dialog.card_type.findData("character"))
+            dialog.player.setChecked(True)
+            for key, value in (("hp_max", "21"), ("ac", "15"), ("speed", "35")):
+                dialog.initial_fields[key].setText(value)
+            dialog.accept()
+            assert dialog.creation is not None
+        except Exception as error:
+            errors.append(error)
+            if dialog is not None:
+                dialog.reject()
+
+    QTimer.singleShot(0, confirm)
+    panel.request_create_child(index)
+    if errors:
+        raise errors[0]
+    key, = controller.cards.child_ids(parent.id)
+    card = controller.cards.get(key)
+    assert all(card.value(field + "_mode") == "manual" for field in ("hp_max", "ac", "speed"))
+    assert card.actor(card.default_actor_id).value("hp_current") == 21
+    assert panel.current_node_key() == f"card:{key}"
+    assert panel.tree_view.isExpanded(panel.tree_model.index_for_node(f"card:{folder.id}"))
+    assert panel.tree_view.isExpanded(index)
+    assert controller.card_views.opened_ids == (key,)
+    assert project.save_current()
+    assert card in project.store.load().cards
 
 
 def economy_smoke(app, controller, project, root, screenshots):
@@ -689,12 +729,14 @@ def main():
             assert project.save_current()
             economy_smoke(app, controller, project, root, args.screenshots)
             managed_projects_smoke(app, project, root, args.project_screenshots)
+            card_creation_smoke(controller, project)
             result = {
                 "map_editor_canvas_transform_and_duplicate": True,
                 "map11_hidden_tokens_and_gm_notes": True,
                 "map12_gm_text_and_verified_backup": True,
                 "card9_creature_size_and_verified_backup": True,
                 "project_storage_lists_migration_backups": True,
+                "card_creation_initial_stats_tree_and_editor": True,
                 "map_note_owns_distinct_child_document_and_inventory_wallet": True,
                 "player_presentation_shared_tiles_vector_fog": True,
                 "passed": True,

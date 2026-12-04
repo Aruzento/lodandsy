@@ -532,10 +532,10 @@ class MapView(QGraphicsView):
                 self.token_selected.emit(item.token.id)
                 break
 
-    def select_token(self, token_id):
+    def select_token(self, token_id, *, center=True):
         for item in self._tokens:
             item.setSelected(item.token.id == token_id)
-            if item.token.id == token_id:
+            if center and item.token.id == token_id:
                 self.centerOn(item)
 
     def selected_token_id(self):

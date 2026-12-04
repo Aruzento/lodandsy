@@ -12,6 +12,7 @@ from lodandsy.application.game_sheet_binding import GameSheetBinding
 from lodandsy.application.rich_html import internal_entity_id
 from lodandsy.domain.actor_state import ActorRef
 from lodandsy.domain.card import EMPTY_DOCUMENT
+from lodandsy.domain.project_settings import ProjectSettings
 from lodandsy.ui.card_document_state import CardDocumentState
 from lodandsy.ui.card_editor import CardEditorWidget
 from lodandsy.ui.game_labels import ATTRIBUTES_PAGE, MODIFIERS_PAGE, system_pages
@@ -25,7 +26,11 @@ class CardsController(QObject):
     def request_card_creation(self, parent):
         from lodandsy.ui.card_creation_dialog import CardCreationDialog
 
-        return CardCreationDialog.get_card(parent)
+        core = self.service.core
+        generation = core.generation
+        currency = (core.entities.settings or ProjectSettings()).currency
+        creation = CardCreationDialog.get_card(parent, currency=currency)
+        return creation if core.generation == generation else None
 
     def __init__(
         self,

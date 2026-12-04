@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from lodandsy.ui.card_creation_dialog import CardCreationDialog
 from lodandsy.ui.card_tree_view import CardTreeView
 from lodandsy.ui.icons import icon
 from lodandsy.ui.navigator_actions import NavigatorActions
@@ -44,9 +43,8 @@ class TreePanel(QDockWidget):
     move_parent_requested = Signal(str)
 
     create_requested = Signal(str, object)
-    typed_create_requested = Signal(str, object, str)
+    card_creation_requested = Signal(object)
     folder_create_requested = Signal(object)
-    player_create_requested = Signal(str, object, str)
     rename_requested = Signal(str, str)
     delete_requested = Signal(str)
     reparent_requested = Signal(str, object)
@@ -149,18 +147,33 @@ class TreePanel(QDockWidget):
         if kind == "map" and not self.map_creation_enabled:
             return
         if kind == "card":
-            self._request_create(parent_id)
+            self.card_creation_requested.emit(parent_id)
         elif kind == "folder":
             self.folder_create_requested.emit(parent_id)
         else:
             self.module_create_requested.emit(kind, parent_id)
 
     def edit_folder(self, key):
-        index = self.tree_model.index_for_node("card:" + key)
-        self.tree_view.expand(index.parent())
-        self.tree_view.scrollTo(index)
+        index = self.reveal_node("card:" + key)
+        if not index.isValid():
+            return
         self.tree_view.setFocus()
         self.tree_view.edit(index)
+
+    def reveal_node(self, key):
+        index = self.tree_model.index_for_node(key)
+        if index.isValid():
+            parents = []
+            parent = index.parent()
+            while parent.isValid():
+                parents.append(parent)
+                parent = parent.parent()
+            for parent in reversed(parents):
+                self.tree_view.expand(parent)
+            self.select_node(key)
+            self.tree_view.doItemsLayout()
+            self.tree_view.scrollTo(index, QAbstractItemView.ScrollHint.EnsureVisible)
+        return index
 
     def show_creation_menu(self):
         self.create_menu.exec(
@@ -195,19 +208,24 @@ class TreePanel(QDockWidget):
 
     def _preserve_tree_state(self, update):
         selected = self.current_node_key()
-        previous_selection = selected
         expanded = self.expanded_keys()
-        scroll = self.tree_view.verticalScrollBar().value()
-        blocker = QSignalBlocker(self.tree_view.selectionModel())
-        update()
-        for key in expanded:
-            self.tree_view.setExpanded(self.tree_model.index_for_node(key), True)
-        if selected and not self.tree_model.index_for_node(selected).isValid():
-            selected = None
-        self.select_node(selected)
-        self.tree_view.verticalScrollBar().setValue(scroll)
-        del blocker
-        if previous_selection != self.current_node_key():
+        horizontal, vertical = (
+            self.tree_view.horizontalScrollBar(), self.tree_view.verticalScrollBar(),
+        )
+        x, y = horizontal.value(), vertical.value()
+        column_width = self.tree_view.columnWidth(0)
+        with QSignalBlocker(self.tree_view.selectionModel()):
+            reset, inserted = update()
+            if reset:
+                self.tree_view.setColumnWidth(0, column_width)
+                for key in expanded:
+                    self.tree_view.setExpanded(self.tree_model.index_for_node(key), True)
+                self.select_node(selected)
+            if reset or inserted:
+                self.tree_view.doItemsLayout()
+                horizontal.setValue(x)
+                vertical.setValue(y)
+        if selected != self.current_node_key():
             self._on_current_changed(self.tree_view.currentIndex(), QModelIndex())
 
     def select_node(self, key):
@@ -222,7 +240,7 @@ class TreePanel(QDockWidget):
         self._on_double_clicked(self._resolve_index(index))
 
     def request_create_root(self) -> None:
-        self._request_create(parent_id=None)
+        self.card_creation_requested.emit(None)
 
     def request_create_child(
         self,
@@ -235,7 +253,7 @@ class TreePanel(QDockWidget):
         if parent_id is None:
             return
 
-        self._request_create(parent_id=parent_id)
+        self.card_creation_requested.emit(parent_id)
 
     def request_rename(
         self,
@@ -328,27 +346,6 @@ class TreePanel(QDockWidget):
             return
 
         self.delete_requested.emit(card_id)
-
-    def _request_create(
-        self,
-        parent_id: str | None,
-    ) -> None:
-        title, card_type, player, accepted = CardCreationDialog.get_card(self)
-
-        if not accepted:
-            return
-
-        title = title.strip()
-
-        if not title:
-            return
-
-        signal = self.player_create_requested if player else self.typed_create_requested
-        signal.emit(
-            title,
-            parent_id,
-            card_type,
-        )
 
     def context_menu(self, index=None):
         index = self._resolve_index(index)

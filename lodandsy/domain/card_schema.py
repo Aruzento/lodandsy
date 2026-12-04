@@ -11,6 +11,11 @@ from lodandsy.domain.modifiers import Modifier
 from lodandsy.domain.module_values import validate_id
 
 ACTOR_TYPES = frozenset({"character", "creature", "object"})
+CREATION_FIELDS = {
+    "item": ("weight", "cost"),
+    "character": ("hp_max", "ac", "speed"),
+    "creature": ("hp_max", "ac", "speed"),
+}
 CREATURE_SIZE_FEET = {
     "tiny": 2.5,
     "small": 5,
